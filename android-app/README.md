@@ -1,101 +1,72 @@
-# Hướng Dẫn Tích Hợp Android (Kotlin / Java)
+# Android client (Kotlin / Jetpack Compose)
 
-Thư mục này chứa toàn bộ dự án Android mẫu (`android-app`) tích hợp lõi truyền tải file UDP (`client_lib`) của Rust.
+This directory contains the Android app for the Rust UDP File Transfer System. It uses Jetpack Compose Material 3 for its UI and the Rust native library (`client_lib`) via FFI/JNA for file transfers.
 
----
+## Build an APK
 
-## 1. Biên Dịch Thư Viện `.so` & Build APK
-Bạn chỉ cần đứng ở thư mục gốc của dự án Rust và chạy một trong các script sau:
-* **Build ở chế độ Debug**: `./build_debug.sh`
-* **Build ở chế độ Release (Đã ký)**: `./build_release.sh`
+From the project root, run one of the provided scripts:
 
-Các script này tự động:
-1. Biên dịch thư viện Rust cho cả 4 kiến trúc CPU của Android.
-2. Sao chép và tổ chức các tệp `.so` trực tiếp vào thư mục `app/src/main/jniLibs/` dưới dạng:
-   * `arm64-v8a/libclient_lib.so` (Điện thoại ARM 64-bit hiện đại)
-   * `armeabi-v7a/libclient_lib.so` (Các máy ARM 32-bit cũ)
-   * `x86_64/libclient_lib.so` (Giả lập Android Studio x64)
-   * `x86/libclient_lib.so` (Giả lập Android Studio x86)
-3. Chạy Gradle để biên dịch ứng dụng tạo thành file APK cài đặt tại `app/build/outputs/apk/`.
-
----
-
-## 2. Cấu Trúc File Tích Hợp Chính Trong App
-
-Mã nguồn tích hợp FFI đã được viết sẵn tại:
-1. **[RustUploaderLib.kt](app/src/main/java/com/rustcore/RustUploaderLib.kt)**: Định nghĩa interface JNA để tải thư viện động và map các hàm Rust `rtk_upload_file`, đồng thời cung cấp helper `RustUploader` chạy bất tuần tự qua Kotlin Coroutines.
-2. **[UploadForegroundService.kt](app/src/main/java/com/filetransfersystem/UploadForegroundService.kt)**: Foreground Service loại `dataSync` sở hữu tiến trình upload, vì vậy việc chuyển sang ứng dụng khác không làm upload phụ thuộc vào `Activity`.
-3. **[UploadServiceState.kt](app/src/main/java/com/filetransfersystem/UploadServiceState.kt)**: Lưu và phát lại trạng thái upload để UI kết nối lại sau khi Activity được tạo lại.
-4. **[MainActivity.kt](app/src/main/java/com/filetransfersystem/MainActivity.kt)**: Giao diện Jetpack Compose Material 3: chọn file, cấu hình server, bắt đầu upload nền, theo dõi tiến độ và lịch sử.
-5. **[UploadWorker.kt](app/src/main/java/com/filetransfersystem/UploadWorker.kt)**: Giữ lại như implementation WorkManager/fallback cũ; luồng upload do người dùng bấm gửi hiện dùng Foreground Service trực tiếp.
-
----
-
-## 3. Các Cấu Hình Gradle & Manifest Cần Thiết
-
-### 3.1 Dependencies (`app/build.gradle`)
-Đảm bảo đã bao gồm JNA và WorkManager:
-```groovy
-dependencies {
-    // REQUIRED FOR JNA FFI LOOKUP
-    implementation "net.java.dev.jna:jna:5.13.0@aar"
-    
-    // WorkManager for background upload tasks
-    implementation "androidx.work:work-runtime-ktx:2.9.0"
-}
+```bash
+./build_debug.sh    # debug build
+./build_release.sh  # signed release build
 ```
 
-### 3.2 Quyền Hạn (`app/src/main/AndroidManifest.xml`)
-File được chọn thông qua Android Storage Access Framework (`OpenDocument`), vì vậy không cần quyền đọc toàn bộ bộ nhớ. Để upload tiếp tục khi app bị thu nhỏ, app dùng Foreground Service `dataSync` và notification:
+These scripts build native `libclient_lib.so` libraries for Android ABIs such as `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86`, copy them into `app/src/main/jniLibs/`, and run Gradle to produce an APK under `app/build/outputs/apk/`. You need the Android SDK/NDK and configured Rust Android targets; see the build scripts for environment requirements.
+
+## App localization (EN / VI)
+
+The app defaults to **English (EN)** on a new installation, regardless of the device system language. Tap **EN** or **VI** at the top of either app tab to switch immediately. The selection is saved in Android SharedPreferences (`udp_transfer_prefs`, key `app_language`).
+
+Source files:
+
+- `app/src/main/java/com/filetransfersystem/AppI18n.kt` — app-specific locale resource lookup and shared translation access.
+- `app/src/main/res/values/strings.xml` — English/default resources.
+- `app/src/main/res/values-vi/strings.xml` — Vietnamese resources.
+- `app/src/main/java/com/filetransfersystem/MainActivity.kt` — EN / VI control and translated Compose UI.
+- `app/src/main/java/com/filetransfersystem/UploadForegroundService.kt` — notification and transfer-status translations.
+
+Language changes do not stop an active upload. New history records store an error/result code so their status can be displayed in the current language; legacy free-form history errors can remain in their original language.
+
+## Main components
+
+- `MainActivity.kt` — file selection, network settings, progress, history, and language toggle.
+- `AppI18n.kt` — language preference, locale lookup, and error code resource mappings.
+- `RustUploaderLib.kt` — Rust native uploader bindings and progress callback plumbing.
+- `UploadForegroundService.kt` — foreground `dataSync` upload independent of the Activity lifecycle.
+- `UploadServiceState.kt` — persist/recover the last background transfer state.
+- `UploadWorker.kt` — previous WorkManager-based integration (not the primary user-triggered upload path).
+
+## Permissions and background uploads
+
+The app uses the Storage Access Framework (`OpenDocument`) to select files without unrestricted storage access. Files are copied to a private persistent directory before being sent by the foreground service.
+
+Required permissions:
+
 ```xml
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-</manifest>
-```
+<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 ```
 
----
+`POST_NOTIFICATIONS` is declared for optional notification display on supported Android versions, but **Android 13+ does not require that runtime permission to start a foreground service**. The service still supplies the mandatory notification to Android and can continue uploading with notification permission denied. Battery-saving policies on some phones can still affect background work. See [BACKGROUND_UPLOAD.md](BACKGROUND_UPLOAD.md).
 
-## 4. Ví Dụ Sử Dụng (Usage Examples)
+## Example: invoke the Rust uploader
 
-### Cách A: Gọi trực tiếp từ Coroutine (Chạy trong App)
 ```kotlin
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.launch
-import com.filetransfersystem.RustUploader
-
-// Gọi từ Fragment hoặc Activity
-lifecycleScope.launch {
-    val result = RustUploader.performUpload(
-        filePath = "/storage/emulated/0/Download/test_video.mp4",
-        serverIp = "192.168.1.100",
-        udpPort = 5000,
-        httpPort = 8080,
-        blockSize = 16384, // 16KB
-        password = "my_secure_password", // Đổi thành null nếu không dùng mật khẩu
-        onProgress = { progress ->
-            println("${progress.percent}% - ${progress.bytesPerSecond} B/s - ETA ${progress.etaSeconds}s")
-        }
-    )
-    
-    if (result == 0) {
-        // Tải lên thành công!
-    } else {
-        // Thất bại, kiểm tra mã lỗi (ví dụ: -4 là lỗi API HTTP, -7 là lỗi kết nối UDP...)
+val result = RustUploader.performUpload(
+    filePath = "/path/to/test.mp4",
+    serverIp = "192.168.1.100",
+    udpPort = 5000,
+    httpPort = 8080,
+    blockSize = 16384,
+    password = null,
+    onProgress = { progress ->
+        println("${progress.percent}% - ${progress.bytesPerSecond} B/s")
     }
+)
+if (result == 0) {
+    // Transfer completed successfully.
 }
 ```
 
-### Cách B: Upload nền giống ứng dụng cloud drive (mặc định của app)
-
-`MainActivity` gọi `UploadForegroundService.start(...)` ngay khi người dùng bấm **GỬI FILE**. Service hiển thị notification tiến độ và tiếp tục chạy khi Activity bị đưa xuống background. Xem [BACKGROUND_UPLOAD.md](BACKGROUND_UPLOAD.md) để biết luồng lifecycle, resume và cách kiểm thử.
-
-
----
-
-## 5. Tiến độ truyền thực tế
-
-Bản này nhận progress từ ACK thực tế của server và hiển thị phần trăm, dung lượng đã truyền, tốc độ và ETA. Xem `PROGRESS.md` để biết chi tiết luồng callback Rust → JNA → Compose/WorkManager.
+The app's normal upload flow calls `UploadForegroundService.start(...)`, which owns the Rust work and sends progress updates to Compose through `UploadServiceState`. See [PROGRESS.md](PROGRESS.md) for ACK-based progress and ETA details.

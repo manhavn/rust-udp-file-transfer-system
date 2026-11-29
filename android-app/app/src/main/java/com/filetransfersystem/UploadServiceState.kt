@@ -18,7 +18,7 @@ data class BackgroundUploadState(
     val bytesTransferred: Long = 0L,
     val totalBytes: Long = 0L,
     val bytesPerSecond: Long = 0L,
-    val statusText: String = "Sẵn sàng",
+    val statusText: String = "Ready",
     val resultCode: Int? = null,
     val fileHash: String = "",
     val updatedAt: Long = 0L
@@ -45,7 +45,7 @@ object UploadServiceState {
             bytesTransferred = prefs.getLong("bytes_transferred", 0L),
             totalBytes = prefs.getLong("total_bytes", 0L),
             bytesPerSecond = prefs.getLong("bytes_per_second", 0L),
-            statusText = prefs.getString("status_text", "Sẵn sàng").orEmpty(),
+            statusText = prefs.getString("status_text", "Ready").orEmpty(),
             resultCode = code,
             fileHash = prefs.getString("file_hash", "").orEmpty(),
             updatedAt = prefs.getLong("updated_at", 0L)

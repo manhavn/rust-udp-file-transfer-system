@@ -1,3 +1,4 @@
+import { t, setLanguage, translateKnown, currentLanguage } from "./i18n.js";
 const { invoke } = window.__TAURI__.core;
 
 const DEFAULT_UDP_PORT = "5000";
@@ -38,6 +39,7 @@ let backgroundUploadCount = 0;
 
 window.addEventListener("DOMContentLoaded", () => {
   initDOMElements();
+  setLanguage(currentLanguage);
   loadSettings();
   loadHistory();
   setupEventListeners();
@@ -79,10 +81,34 @@ function initDOMElements() {
 }
 
 function setupEventListeners() {
+  document.querySelectorAll("[data-language]").forEach((button) => {
+    button.addEventListener("click", () => {
+      if (currentLanguage === button.dataset.language) return;
+      const previousLanguage = currentLanguage;
+      const previousStatus = {
+        state: statusCard.dataset.state,
+        label: statusLabel.textContent,
+        message: statusText.textContent
+      };
+      setLanguage(button.dataset.language);
+      updateConnectionPreview();
+      loadHistory();
+      btnTogglePassword.textContent = t(inputPassword.type === "password" ? "show_password" : "hide_password");
+      btnChooseFile.textContent = t(inputFilePath.value ? "change_file" : "choose_file");
+      if (inputFilePath.value) {
+        selectedFileName.textContent = getFileName(inputFilePath.value);
+        selectedFileMeta.textContent = formatFileSize(selectedFileSize);
+        selectedFilePath.textContent = inputFilePath.value;
+      }
+      setStatus(previousStatus.state,
+        translateKnown(previousStatus.label, previousLanguage),
+        translateKnown(previousStatus.message, previousLanguage));
+    });
+  });
   btnTogglePassword.addEventListener("click", () => {
     const showPassword = inputPassword.type === "password";
     inputPassword.type = showPassword ? "text" : "password";
-    btnTogglePassword.textContent = showPassword ? "Ẩn" : "Hiện";
+    btnTogglePassword.textContent = t(showPassword ? "hide_password" : "show_password");
   });
 
   btnChooseFile.addEventListener("click", chooseFile);
@@ -92,10 +118,10 @@ function setupEventListeners() {
   btnResetAdvanced.addEventListener("click", resetAdvancedSettings);
 
   btnClearHistory.addEventListener("click", () => {
-    if (confirm("Xóa toàn bộ lịch sử truyền file trên máy này?")) {
+    if (confirm(t("confirm_clear"))) {
       localStorage.setItem("upload_history", "[]");
       renderHistory([]);
-      setStatus("info", "Đã xóa lịch sử", "Lịch sử truyền file trên máy này đã được làm sạch.");
+      setStatus("info", t("history_cleared"), t("history_cleared_desc"));
     }
   });
 
@@ -124,18 +150,18 @@ function setupEventListeners() {
 
 async function chooseFile() {
   try {
-    setStatus("busy", "Đang chọn file", "Đang mở hộp thoại chọn file từ máy tính...");
+    setStatus("busy", t("choosing"), t("opening_picker"));
     const selectedPath = await invoke("select_file");
 
     if (!selectedPath) {
-      setStatus("idle", "Sẵn sàng", "Đã hủy chọn file.");
+      setStatus("idle", t("ready"), t("cancelled"));
       return;
     }
 
     await setSelectedFile(selectedPath);
-    setStatus("info", "Đã chọn file", `${getFileName(selectedPath)} · ${formatFileSize(selectedFileSize)}`);
+    setStatus("info", t("selected"), `${getFileName(selectedPath)} · ${formatFileSize(selectedFileSize)}`);
   } catch (err) {
-    setStatus("error", "Không thể chọn file", String(err));
+    setStatus("error", t("file_picker_error"), String(err));
   }
 }
 
@@ -144,19 +170,19 @@ async function createDemoFile() {
   const content = inputDemoContent.value;
 
   if (!fileName) {
-    setStatus("error", "Thiếu tên file", "Nhập tên file demo trước khi tạo.");
+    setStatus("error", t("missing_name"), t("missing_name_desc"));
     inputFileName.focus();
     return;
   }
 
   try {
     btnCreateDemo.disabled = true;
-    setStatus("busy", "Đang tạo file demo", `Đang tạo ${fileName} trong thư mục tạm...`);
+    setStatus("busy", t("creating_demo"), t("creating_demo_desc", { file: fileName }));
     const demoPath = await invoke("create_demo_file", { content, fileName });
     await setSelectedFile(demoPath);
-    setStatus("success", "File demo đã sẵn sàng", `${fileName} · ${formatFileSize(selectedFileSize)}`);
+    setStatus("success", t("demo_ready"), `${fileName} · ${formatFileSize(selectedFileSize)}`);
   } catch (err) {
-    setStatus("error", "Tạo file demo thất bại", String(err));
+    setStatus("error", t("demo_error"), String(err));
   } finally {
     btnCreateDemo.disabled = false;
   }
@@ -179,7 +205,7 @@ async function setSelectedFile(filePath) {
   selectedFileMeta.textContent = formatFileSize(selectedFileSize);
   selectedFilePath.textContent = filePath;
   selectedFilePath.title = filePath;
-  btnChooseFile.textContent = "Đổi file";
+  btnChooseFile.textContent = t("change_file");
   updateActionAvailability();
 }
 
@@ -200,7 +226,7 @@ function resetAdvancedSettings() {
   updateActionAvailability();
   setStatus(
     "info",
-    "Đã khôi phục mặc định",
+    t("defaults_restored"),
     `UDP ${DEFAULT_UDP_PORT} · HTTP ${DEFAULT_HTTP_PORT} · Block size ${DEFAULT_BLOCK_SIZE} bytes.`
   );
 }
@@ -217,11 +243,11 @@ function updateConnectionPreview() {
   const serverIp = inputServerIp.value.trim();
   const udpPort = normalisePort(inputUdpPort.value, 5000);
   const httpPort = normalisePort(inputHttpPort.value, 8080);
-  const endpoint = serverIp ? `${serverIp} · UDP ${udpPort} · HTTP ${httpPort}` : "Chưa cấu hình";
+  const endpoint = serverIp ? `${serverIp} · UDP ${udpPort} · HTTP ${httpPort}` : t("not_configured");
 
   connectionPreview.textContent = endpoint;
   connectionPreview.title = endpoint;
-  statusEndpoint.textContent = serverIp ? `${serverIp}:${udpPort}` : "Chưa cấu hình server";
+  statusEndpoint.textContent = serverIp ? `${serverIp}:${udpPort}` : t("not_configured_server");
   statusEndpoint.title = serverIp ? `UDP ${serverIp}:${udpPort} · HTTP ${serverIp}:${httpPort}` : "";
 }
 
@@ -252,7 +278,7 @@ function loadHistory() {
   renderHistory(history);
 }
 
-function saveHistoryItem(fileName, filePath, fileSize, sha256, isSuccess, statusMsg) {
+function saveHistoryItem(fileName, filePath, fileSize, sha256, isSuccess, statusMsg, statusCode = null, isBackground = false) {
   const historyJson = localStorage.getItem("upload_history") || "[]";
   let history = [];
 
@@ -269,7 +295,9 @@ function saveHistoryItem(fileName, filePath, fileSize, sha256, isSuccess, status
     timestamp: Date.now(),
     sha256,
     isSuccess,
-    statusMsg
+    statusMsg,
+    statusCode,
+    isBackground
   });
 
   history = history.slice(0, 50);
@@ -303,12 +331,12 @@ function renderHistory(history) {
 
     const fileName = document.createElement("span");
     fileName.className = "history-filename";
-    fileName.textContent = item.fileName || "Không rõ tên file";
+    fileName.textContent = item.fileName || t("unknown_file");
     fileName.title = item.filePath || item.fileName || "";
 
     const badge = document.createElement("span");
     badge.className = `history-status-badge ${item.isSuccess ? "success" : "error"}`;
-    badge.textContent = item.isSuccess ? "Thành công" : "Lỗi";
+    badge.textContent = item.isSuccess ? t("history_success") : t("history_error");
 
     titleRow.append(fileName, badge);
 
@@ -322,7 +350,10 @@ function renderHistory(history) {
 
     const message = document.createElement("p");
     message.className = "history-message";
-    message.textContent = item.statusMsg || (item.isSuccess ? "Hoàn tất" : "Thất bại");
+    message.textContent = item.statusCode !== null && item.statusCode !== undefined
+      ? `${item.isBackground ? t("background_prefix") : ""}${item.statusCode === 0
+        ? t("status_success_code") : t("status_failure_code", { code: item.statusCode, description: getErrorMessage(item.statusCode) })}`
+      : translateLegacyHistory(item.statusMsg, item.isSuccess);
 
     const hashRow = document.createElement("div");
     hashRow.className = "history-hash";
@@ -341,33 +372,33 @@ function renderHistory(history) {
     const reuseButton = document.createElement("button");
     reuseButton.type = "button";
     reuseButton.className = "mini-button accent";
-    reuseButton.textContent = "Dùng lại";
+    reuseButton.textContent = t("reuse_file");
     reuseButton.disabled = !item.filePath;
     reuseButton.addEventListener("click", async () => {
       try {
         await setSelectedFile(item.filePath);
-        setStatus("info", "Đã chọn lại file", `${item.fileName} · ${formatFileSize(selectedFileSize)}`);
+        setStatus("info", t("reuse_selected"), `${item.fileName} · ${formatFileSize(selectedFileSize)}`);
         window.scrollTo({ top: 0, behavior: "smooth" });
       } catch (err) {
-        setStatus("error", "Không thể dùng lại file", "File có thể đã bị di chuyển hoặc xóa khỏi máy.");
+        setStatus("error", t("reuse_error"), t("reuse_error_desc"));
       }
     });
 
     const copyButton = document.createElement("button");
     copyButton.type = "button";
     copyButton.className = "mini-button";
-    copyButton.textContent = "Copy hash";
+    copyButton.textContent = t("copy_hash");
     copyButton.disabled = !item.sha256 || item.sha256 === "N/A";
     copyButton.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(item.sha256);
         const originalText = copyButton.textContent;
-        copyButton.textContent = "Đã copy";
+        copyButton.textContent = t("copied");
         window.setTimeout(() => {
           copyButton.textContent = originalText;
         }, 1300);
       } catch (_) {
-        setStatus("error", "Không thể sao chép", "Clipboard hiện không khả dụng.");
+        setStatus("error", t("copy_error_title"), t("copy_error_desc"));
       }
     });
 
@@ -388,18 +419,18 @@ async function performUploadAction(isBackground) {
   const password = inputPassword.value;
 
   if (!filePath) {
-    setStatus("error", "Chưa có file", "Chọn hoặc tạo một file trước khi gửi.");
+    setStatus("error", t("no_file_title"), t("no_file_desc"));
     return;
   }
 
   if (!serverIp) {
-    setStatus("error", "Chưa có server", "Nhập địa chỉ server nhận file.");
+    setStatus("error", t("no_server_title"), t("no_server_desc"));
     inputServerIp.focus();
     return;
   }
 
   if (!isValidPort(udpPort) || !isValidPort(httpPort)) {
-    setStatus("error", "Cổng không hợp lệ", "UDP/HTTP port phải nằm trong khoảng 1–65535.");
+    setStatus("error", t("invalid_port"), t("invalid_port_desc"));
     return;
   }
 
@@ -418,7 +449,7 @@ async function performUploadAction(isBackground) {
 
   if (isBackground) {
     backgroundUploadCount += 1;
-    setStatus("busy", "Đang gửi nền", `${fileName} đang được xử lý. Bạn có thể tiếp tục thao tác trong ứng dụng.`);
+    setStatus("busy", t("background_running"), t("background_running_desc", { file: fileName }));
     calculateAndUpload(filePath, serverIp, udpPort, httpPort, blockSize, password, fileName, fileSize, true)
       .finally(() => {
         backgroundUploadCount = Math.max(0, backgroundUploadCount - 1);
@@ -428,7 +459,7 @@ async function performUploadAction(isBackground) {
 
   directUploadRunning = true;
   updateActionAvailability();
-  setStatus("busy", "Đang chuẩn bị truyền", `Đang tính SHA-256 cho ${fileName}...`);
+  setStatus("busy", t("preparing_upload"), t("calculating_hash", { file: fileName }));
 
   try {
     await calculateAndUpload(filePath, serverIp, udpPort, httpPort, blockSize, password, fileName, fileSize, false);
@@ -444,13 +475,13 @@ async function calculateAndUpload(filePath, serverIp, udpPort, httpPort, blockSi
   try {
     fileHash = await invoke("calculate_hash", { filePath });
   } catch (err) {
-    const errorMsg = `Lỗi tính hash: ${err}`;
-    setStatus("error", "Không thể tính SHA-256", String(err));
+    const errorMsg = t("hash_error", { error: String(err) });
+    setStatus("error", t("hash_title"), String(err));
     saveHistoryItem(fileName, filePath, fileSize, fileHash, false, errorMsg);
     return;
   }
 
-  setStatus("busy", isBackground ? "Đang gửi nền" : "Đang truyền file", `${fileName} → ${serverIp}:${udpPort}`);
+  setStatus("busy", isBackground ? t("background_running") : t("uploading"), `${fileName} → ${serverIp}:${udpPort}`);
 
   try {
     const code = await invoke("perform_upload", {
@@ -464,27 +495,34 @@ async function calculateAndUpload(filePath, serverIp, udpPort, httpPort, blockSi
 
     const isSuccess = code === 0;
     const errorDescription = getErrorMessage(code);
-    const historyPrefix = isBackground ? "[Gửi nền] " : "";
+    const historyPrefix = isBackground ? t("background_prefix") : "";
     const statusMsg = isSuccess
-      ? `${historyPrefix}Hoàn tất (mã 0)`
-      : `${historyPrefix}Lỗi ${code}: ${errorDescription}`;
+      ? `${historyPrefix}${t("status_success_code")}`
+      : `${historyPrefix}${t("status_failure_code", { code, description: errorDescription })}`;
 
     if (isSuccess) {
       setStatus(
         "success",
-        isBackground ? "Gửi nền hoàn tất" : "Truyền file hoàn tất",
+        isBackground ? t("bg_completed") : t("upload_completed"),
         `${fileName} · ${formatFileSize(fileSize)} · SHA-256 ${shortHash(fileHash)}`
       );
     } else {
-      setStatus("error", "Truyền file thất bại", `Mã ${code}: ${errorDescription}`);
+      setStatus("error", t("upload_failed"), t("code_description", { code, description: errorDescription }));
     }
 
-    saveHistoryItem(fileName, filePath, fileSize, fileHash, isSuccess, statusMsg);
+    saveHistoryItem(fileName, filePath, fileSize, fileHash, isSuccess, statusMsg, code, isBackground);
   } catch (err) {
-    const crashMsg = `Lỗi kết nối/native: ${err}`;
-    setStatus("error", "Không thể hoàn tất truyền file", String(err));
+    const crashMsg = t("upload_crash", { error: String(err) });
+    setStatus("error", t("upload_unfinished"), String(err));
     saveHistoryItem(fileName, filePath, fileSize, fileHash, false, crashMsg);
   }
+}
+
+function translateLegacyHistory(message, success) {
+  if (!message) return t(success ? "history_done" : "history_failed");
+  if (message === "Hoàn tất (mã 0)" || message === "Completed (code 0)") return t("status_success_code");
+  if (message === "[Gửi nền] Hoàn tất (mã 0)" || message === "[Background] Completed (code 0)") return t("background_prefix") + t("status_success_code");
+  return message;
 }
 
 function setStatus(state, label, message) {
@@ -494,7 +532,7 @@ function setStatus(state, label, message) {
 }
 
 function getFileName(filePath) {
-  return String(filePath).split(/[/\\]/).pop() || "Không rõ tên file";
+  return String(filePath).split(/[/\\]/).pop() || t("unknown_file");
 }
 
 function shortHash(hash) {
@@ -514,9 +552,9 @@ function formatFileSize(bytes) {
 
 function formatTimestamp(timestamp) {
   const date = new Date(timestamp);
-  if (Number.isNaN(date.getTime())) return "Không rõ thời gian";
+  if (Number.isNaN(date.getTime())) return t("unknown_time");
 
-  return new Intl.DateTimeFormat("vi-VN", {
+  return new Intl.DateTimeFormat(currentLanguage === "vi" ? "vi-VN" : "en-US", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -545,14 +583,14 @@ function textSpan(text, className = "") {
 
 function getErrorMessage(code) {
   switch (code) {
-    case -1: return "Tham số không hợp lệ";
-    case -2: return "Không tìm thấy hoặc không đọc được file";
-    case -3: return "Tính mã băm SHA-256 thất bại";
-    case -4: return "Đăng ký tải lên qua HTTP thất bại";
-    case -5: return "Không phân giải được địa chỉ IP/UDP";
-    case -6: return "Không thể bind cổng UDP cục bộ";
-    case -7: return "Truyền UDP thất bại hoặc hết thời gian chờ";
-    case -99: return "Native FFI gặp lỗi";
-    default: return `Mã lỗi không xác định: ${code}`;
+    case -1: return t("error_minus_1");
+    case -2: return t("error_minus_2");
+    case -3: return t("error_minus_3");
+    case -4: return t("error_minus_4");
+    case -5: return t("error_minus_5");
+    case -6: return t("error_minus_6");
+    case -7: return t("error_minus_7");
+    case -99: return t("error_minus_99");
+    default: return t("error_unknown", { code });
   }
 }

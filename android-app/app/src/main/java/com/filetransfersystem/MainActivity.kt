@@ -67,6 +67,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -200,21 +201,22 @@ fun formatFileSize(size: Long): String {
     )
 }
 
-fun formatTimestamp(timestamp: Long): String {
-    val sdf = SimpleDateFormat("dd/MM/yyyy · HH:mm", Locale.getDefault())
+fun formatTimestamp(timestamp: Long, language: String): String {
+    val locale = if (language == "vi") Locale.forLanguageTag("vi") else Locale.US
+    val sdf = SimpleDateFormat("dd/MM/yyyy · HH:mm", locale)
     return sdf.format(Date(timestamp))
 }
 
-fun formatTransferRate(bytesPerSecond: Long): String {
-    return if (bytesPerSecond <= 0L) "Đang đo tốc độ…" else "${formatFileSize(bytesPerSecond)}/s"
+fun formatTransferRate(bytesPerSecond: Long, strings: AppStrings): String {
+    return if (bytesPerSecond <= 0L) strings.get(R.string.measuring_speed) else "${formatFileSize(bytesPerSecond)}/s"
 }
 
-fun formatEta(seconds: Long?): String = when {
-    seconds == null -> "ETA đang tính…"
-    seconds <= 0L -> "Sắp hoàn tất"
-    seconds < 60L -> "Còn ~${seconds}s"
-    seconds < 3600L -> "Còn ~${seconds / 60} phút ${seconds % 60}s"
-    else -> "Còn ~${seconds / 3600} giờ ${(seconds % 3600) / 60} phút"
+fun formatEta(seconds: Long?, strings: AppStrings): String = when {
+    seconds == null -> strings.get(R.string.eta_calculating)
+    seconds <= 0L -> strings.get(R.string.almost_done)
+    seconds < 60L -> strings.get(R.string.eta_seconds, seconds)
+    seconds < 3600L -> strings.get(R.string.eta_minutes, seconds / 60, seconds % 60)
+    else -> strings.get(R.string.eta_hours, seconds / 3600, (seconds % 3600) / 60)
 }
 
 
@@ -224,8 +226,12 @@ class MainActivity : ComponentActivity() {
         UploadServiceState.restore(this)
 
         setContent {
+            val context = this@MainActivity
+            val preferences = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+            var language by remember { mutableStateOf(if (preferences.getString(LANGUAGE_PREF_KEY, "en") == "vi") "vi" else "en") }
+            val strings = remember(language) { AppStrings(context, language) }
+            CompositionLocalProvider(LocalAppStrings provides strings) {
             UdpTransferTheme {
-                val context = this@MainActivity
                 var uploadHistory by remember { mutableStateOf(loadUploadHistory(context)) }
                 val foregroundState by UploadServiceState.state.collectAsState()
 
@@ -236,6 +242,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 UdpUploadApp(
+                    language = language,
+                    onLanguageChange = { selected ->
+                        language = selected
+                        preferences.edit().putString(LANGUAGE_PREF_KEY, selected).apply()
+                    },
                     uploadHistory = uploadHistory,
                     onClearHistory = {
                         uploadHistory = emptyList()
@@ -246,13 +257,13 @@ class MainActivity : ComponentActivity() {
                             try {
                                 // Upload must not depend on the optional notification permission.
                                 // Android 13+ can run a foreground service even when POST_NOTIFICATIONS is denied.
-                                onStatusChange("Đang khởi chạy tiến trình gửi nền…")
+                                onStatusChange(strings.get(R.string.upload_starting))
                                 val transferId = UploadForegroundService.start(applicationContext, config)
 
                                 val finalState = UploadServiceState.state
                                     .filter { it.transferId == transferId }
                                     .onEach { state ->
-                                        onStatusChange(state.statusText)
+                                        onStatusChange(localizedUploadStatus(state, AppStrings.fromPreferences(context)))
                                         if (state.totalBytes > 0L) {
                                             onProgress(state.progress)
                                         }
@@ -262,12 +273,13 @@ class MainActivity : ComponentActivity() {
                                 onFinished(finalState.resultCode == 0)
                             } catch (t: Throwable) {
                                 Log.e("MainActivity", "Foreground upload start failed", t)
-                                onStatusChange(t.message ?: "Không thể khởi chạy tiến trình gửi nền")
+                                onStatusChange(t.message ?: strings.get(R.string.upload_start_error))
                                 onFinished(false)
                             }
                         }
                     }
                 )
+            }
             }
         }
     }
@@ -301,27 +313,47 @@ private fun UdpTransferTheme(content: @Composable () -> Unit) {
 
 @Composable
 private fun UdpUploadApp(
+    language: String,
+    onLanguageChange: (String) -> Unit,
     uploadHistory: List<UploadHistoryItem>,
     onClearHistory: () -> Unit,
     onStartBackgroundUpload: (UploadConfig, (String) -> Unit, (UploadProgress) -> Unit, (Boolean) -> Unit) -> Unit
 ) {
     var section by rememberSaveable { mutableStateOf(AppSection.TRANSFER) }
     val stateHolder = rememberSaveableStateHolder()
+    val tr = LocalAppStrings.current
 
     Scaffold(
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(tr.get(R.string.language), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(modifier = Modifier.size(8.dp))
+                listOf("en", "vi").forEach { option ->
+                    TextButton(onClick = { onLanguageChange(option) },
+                        enabled = language != option,
+                        contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp)) {
+                        Text(option.uppercase(Locale.ROOT), fontWeight = if (language == option) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
+            }
+        },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
                     selected = section == AppSection.TRANSFER,
                     onClick = { section = AppSection.TRANSFER },
                     icon = { Icon(Icons.Default.Send, contentDescription = null) },
-                    label = { Text("Gửi file") }
+                    label = { Text(tr.get(R.string.nav_transfer)) }
                 )
                 NavigationBarItem(
                     selected = section == AppSection.HISTORY,
                     onClick = { section = AppSection.HISTORY },
                     icon = { Icon(Icons.Default.History, contentDescription = null) },
-                    label = { Text("Lịch sử") }
+                    label = { Text(tr.get(R.string.nav_history)) }
                 )
             }
         }
@@ -349,6 +381,7 @@ private fun TransferScreen(
     modifier: Modifier = Modifier,
     onStartBackgroundUpload: (UploadConfig, (String) -> Unit, (UploadProgress) -> Unit, (Boolean) -> Unit) -> Unit
 ) {
+    val tr = LocalAppStrings.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
@@ -364,11 +397,11 @@ private fun TransferScreen(
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var showDemoCreator by rememberSaveable { mutableStateOf(false) }
     var demoFileName by rememberSaveable { mutableStateOf("demo_data.txt") }
-    var demoContent by rememberSaveable { mutableStateOf("Nội dung file thử nghiệm UDP.") }
+    var demoContent by rememberSaveable { mutableStateOf(tr.get(R.string.demo_default_content)) }
     var isPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var isPreparingFile by rememberSaveable { mutableStateOf(false) }
     var isUploading by rememberSaveable { mutableStateOf(false) }
-    var statusText by rememberSaveable { mutableStateOf("Sẵn sàng. Chọn file để bắt đầu.") }
+    var statusText by rememberSaveable { mutableStateOf(tr.get(R.string.upload_ready)) }
     var statusTone by rememberSaveable { mutableStateOf(UploadStatusTone.IDLE) }
     var progressBytes by rememberSaveable { mutableStateOf(0L) }
     var progressTotal by rememberSaveable { mutableStateOf(0L) }
@@ -377,7 +410,22 @@ private fun TransferScreen(
     var validationMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val foregroundState by UploadServiceState.state.collectAsState()
 
-    LaunchedEffect(foregroundState.updatedAt) {
+    LaunchedEffect(tr.language) {
+        when {
+            foregroundState.running || (foregroundState.resultCode != null &&
+                foregroundState.filePath == filePath && statusTone != UploadStatusTone.IDLE) -> {
+                statusText = localizedUploadStatus(foregroundState, tr)
+            }
+            !isUploading && filePath.isNotBlank() && statusTone == UploadStatusTone.IDLE -> {
+                statusText = tr.get(R.string.file_selected, fileName)
+            }
+            !isUploading && filePath.isBlank() -> {
+                statusText = tr.get(R.string.upload_ready)
+            }
+        }
+    }
+
+    LaunchedEffect(foregroundState.updatedAt, tr.language) {
         if (foregroundState.running) {
             if (foregroundState.filePath.isNotBlank()) {
                 val activeFile = File(foregroundState.filePath)
@@ -386,7 +434,7 @@ private fun TransferScreen(
                 fileSize = foregroundState.totalBytes.takeIf { it > 0L } ?: activeFile.length()
             }
             isUploading = true
-            statusText = foregroundState.statusText
+            statusText = localizedUploadStatus(foregroundState, tr)
             statusTone = UploadStatusTone.RUNNING
             if (foregroundState.totalBytes > 0L) {
                 progressBytes = foregroundState.bytesTransferred
@@ -396,7 +444,7 @@ private fun TransferScreen(
             }
         } else if (isUploading && foregroundState.filePath == filePath && foregroundState.resultCode != null) {
             isUploading = false
-            statusText = foregroundState.statusText
+            statusText = localizedUploadStatus(foregroundState, tr)
             statusTone = if (foregroundState.resultCode == 0) UploadStatusTone.SUCCESS else UploadStatusTone.ERROR
             if (foregroundState.totalBytes > 0L) {
                 progressBytes = foregroundState.bytesTransferred
@@ -411,7 +459,7 @@ private fun TransferScreen(
         filePath = file.absolutePath
         fileName = file.name
         fileSize = file.length()
-        statusText = "Đã chọn ${file.name}"
+        statusText = tr.get(R.string.file_selected, file.name)
         statusTone = UploadStatusTone.IDLE
         validationMessage = null
     }
@@ -422,7 +470,7 @@ private fun TransferScreen(
             if (uri != null) {
                 scope.launch {
                     isPreparingFile = true
-                    statusText = "Đang chuẩn bị file…"
+                    statusText = tr.get(R.string.preparing_file)
                     statusTone = UploadStatusTone.RUNNING
                     val resolvedName = getFileNameFromUri(context, uri)
                     val cachedFile = withContext(Dispatchers.IO) {
@@ -432,7 +480,7 @@ private fun TransferScreen(
                     if (cachedFile != null) {
                         updateSelectedFile(cachedFile)
                     } else {
-                        statusText = "Không thể đọc file đã chọn"
+                        statusText = tr.get(R.string.file_unreadable)
                         statusTone = UploadStatusTone.ERROR
                     }
                 }
@@ -447,11 +495,11 @@ private fun TransferScreen(
         val blockSize = blockSizeStr.toIntOrNull()
 
         val error = when {
-            filePath.isBlank() || !selectedFile.exists() -> "Hãy chọn file cần gửi"
-            serverIp.trim().isBlank() -> "Hãy nhập địa chỉ IP hoặc hostname của server"
-            udpPort == null || udpPort !in 1..65535 -> "Cổng UDP phải nằm trong khoảng 1–65535"
-            httpPort == null || httpPort !in 1..65535 -> "Cổng HTTP phải nằm trong khoảng 1–65535"
-            blockSize == null || blockSize !in 512..1_048_576 -> "Block size nên nằm trong khoảng 512 B–1 MB"
+            filePath.isBlank() || !selectedFile.exists() -> tr.get(R.string.validate_file)
+            serverIp.trim().isBlank() -> tr.get(R.string.validate_server)
+            udpPort == null || udpPort !in 1..65535 -> tr.get(R.string.validate_udp)
+            httpPort == null || httpPort !in 1..65535 -> tr.get(R.string.validate_http)
+            blockSize == null || blockSize !in 512..1_048_576 -> tr.get(R.string.validate_block)
             else -> null
         }
 
@@ -523,8 +571,8 @@ private fun TransferScreen(
 
         item {
             SectionTitle(
-                title = "File cần gửi",
-                description = "Chọn file từ thiết bị. Ứng dụng sẽ chuẩn bị một bản tạm an toàn để truyền."
+                title = tr.get(R.string.section_file),
+                description = tr.get(R.string.section_file_desc)
             )
         }
 
@@ -550,7 +598,7 @@ private fun TransferScreen(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.size(6.dp))
-                Text(if (showDemoCreator) "Ẩn công cụ tạo file thử" else "Tạo nhanh một file thử")
+                Text(if (showDemoCreator) tr.get(R.string.hide_demo) else tr.get(R.string.show_demo))
             }
         }
 
@@ -565,7 +613,7 @@ private fun TransferScreen(
                             value = demoFileName,
                             onValueChange = { demoFileName = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Tên file thử") },
+                            label = { Text(tr.get(R.string.demo_filename)) },
                             singleLine = true,
                             enabled = !isUploading
                         )
@@ -573,7 +621,7 @@ private fun TransferScreen(
                             value = demoContent,
                             onValueChange = { demoContent = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Nội dung") },
+                            label = { Text(tr.get(R.string.content)) },
                             minLines = 3,
                             enabled = !isUploading
                         )
@@ -587,7 +635,7 @@ private fun TransferScreen(
                                     }
                                     updateSelectedFile(demoFile)
                                 } catch (e: Exception) {
-                                    statusText = "Không thể tạo file thử: ${e.message ?: "lỗi không xác định"}"
+                                    statusText = tr.get(R.string.demo_error, e.message ?: tr.get(R.string.unknown_error))
                                     statusTone = UploadStatusTone.ERROR
                                 }
                             },
@@ -595,7 +643,7 @@ private fun TransferScreen(
                         ) {
                             Icon(Icons.Default.InsertDriveFile, contentDescription = null)
                             Spacer(modifier = Modifier.size(8.dp))
-                            Text("Tạo và chọn file này")
+                            Text(tr.get(R.string.create_select_demo))
                         }
                     }
                 }
@@ -604,8 +652,8 @@ private fun TransferScreen(
 
         item {
             SectionTitle(
-                title = "Server",
-                description = "Nhập địa chỉ máy đang chạy UDP File Transfer Server."
+                title = tr.get(R.string.section_server),
+                description = tr.get(R.string.section_server_desc)
             )
         }
 
@@ -622,8 +670,8 @@ private fun TransferScreen(
                             validationMessage = null
                         },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("IP / hostname server") },
-                        placeholder = { Text("Ví dụ: 192.168.1.100") },
+                        label = { Text(tr.get(R.string.server_address)) },
+                        placeholder = { Text(tr.get(R.string.example_address)) },
                         singleLine = true,
                         enabled = !isUploading,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
@@ -633,7 +681,7 @@ private fun TransferScreen(
                         value = password,
                         onValueChange = { password = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Mật khẩu server (nếu có)") },
+                        label = { Text(tr.get(R.string.server_password)) },
                         singleLine = true,
                         enabled = !isUploading,
                         visualTransformation = if (isPasswordVisible) {
@@ -646,7 +694,7 @@ private fun TransferScreen(
                             IconButton(onClick = { isPasswordVisible = !isPasswordVisible }) {
                                 Icon(
                                     imageVector = if (isPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (isPasswordVisible) "Ẩn mật khẩu" else "Hiện mật khẩu"
+                                    contentDescription = if (isPasswordVisible) tr.get(R.string.hide_password) else tr.get(R.string.show_password)
                                 )
                             }
                         }
@@ -665,9 +713,9 @@ private fun TransferScreen(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Tiếp tục gửi khi chuyển ứng dụng", fontWeight = FontWeight.Medium)
+                            Text(tr.get(R.string.background_title), fontWeight = FontWeight.Medium)
                             Text(
-                                "Luôn bật. Tiến trình tiếp tục trong Foreground Service và hiển thị trên thông báo hệ thống.",
+                                tr.get(R.string.background_desc),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -685,7 +733,7 @@ private fun TransferScreen(
             ) {
                 Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.size(6.dp))
-                Text(if (showAdvanced) "Ẩn cài đặt nâng cao" else "Cài đặt nâng cao")
+                Text(if (showAdvanced) tr.get(R.string.hide_advanced) else tr.get(R.string.advanced))
                 Spacer(modifier = Modifier.size(4.dp))
                 Icon(
                     imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -728,8 +776,8 @@ private fun TransferScreen(
                         OutlinedTextField(
                             value = blockSizeStr,
                             onValueChange = { blockSizeStr = it.filter(Char::isDigit) },
-                            label = { Text("Block size (bytes)") },
-                            supportingText = { Text("Mặc định: $DEFAULT_BLOCK_SIZE bytes") },
+                            label = { Text(tr.get(R.string.block_size)) },
+                            supportingText = { Text(tr.get(R.string.block_default, DEFAULT_BLOCK_SIZE)) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                             enabled = !isUploading,
@@ -743,7 +791,7 @@ private fun TransferScreen(
                             },
                             enabled = !isUploading
                         ) {
-                            Text("Khôi phục mặc định")
+                            Text(tr.get(R.string.reset_defaults))
                         }
                     }
                 }
@@ -781,7 +829,7 @@ private fun TransferScreen(
                 Icon(Icons.Default.CloudUpload, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
                 Text(
-                    text = if (isUploading) "ĐANG GỬI…" else "GỬI FILE",
+                    text = if (isUploading) tr.get(R.string.uploading_button) else tr.get(R.string.upload_button),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -790,7 +838,7 @@ private fun TransferScreen(
 
         item {
             Text(
-                text = "Chạy nền luôn bật · UDP ${udpPortStr.ifBlank { DEFAULT_UDP_PORT.toString() }} · HTTP ${httpPortStr.ifBlank { DEFAULT_HTTP_PORT.toString() }}",
+                text = tr.get(R.string.background_footer, udpPortStr.ifBlank { DEFAULT_UDP_PORT.toString() }, httpPortStr.ifBlank { DEFAULT_HTTP_PORT.toString() }),
                 modifier = Modifier.fillMaxWidth(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -822,6 +870,7 @@ private fun StatusCard(
     showProgress: Boolean,
     progress: UploadProgress?
 ) {
+    val tr = LocalAppStrings.current
     val (container, content, icon) = when (tone) {
         UploadStatusTone.SUCCESS -> Triple(
             MaterialTheme.colorScheme.primaryContainer,
@@ -862,7 +911,7 @@ private fun StatusCard(
                 Icon(icon, contentDescription = null)
                 Spacer(modifier = Modifier.size(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Trạng thái", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(tr.get(R.string.status), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     Text(statusText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -895,11 +944,11 @@ private fun StatusCard(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = formatTransferRate(progress.bytesPerSecond),
+                                text = formatTransferRate(progress.bytesPerSecond, tr),
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text(
-                                text = formatEta(progress.etaSeconds),
+                                text = formatEta(progress.etaSeconds, tr),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -920,6 +969,7 @@ private fun FilePickerCard(
     enabled: Boolean,
     onPickFile: () -> Unit
 ) {
+    val tr = LocalAppStrings.current
     val hasFile = filePath.isNotBlank()
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
@@ -942,14 +992,14 @@ private fun FilePickerCard(
                 Spacer(modifier = Modifier.size(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (hasFile) fileName else "Chưa chọn file",
+                        text = if (hasFile) fileName else tr.get(R.string.no_file),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (hasFile) formatFileSize(fileSize) else "Ảnh, video, tài liệu hoặc file bất kỳ",
+                        text = if (hasFile) formatFileSize(fileSize) else tr.get(R.string.file_types),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -974,7 +1024,7 @@ private fun FilePickerCard(
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                 Spacer(modifier = Modifier.size(8.dp))
-                Text(if (hasFile) "Đổi file" else "Chọn file")
+                Text(if (hasFile) tr.get(R.string.change_file) else tr.get(R.string.choose_file))
             }
         }
     }
@@ -986,6 +1036,7 @@ private fun HistoryScreen(
     uploadHistory: List<UploadHistoryItem>,
     onClearHistory: () -> Unit
 ) {
+    val tr = LocalAppStrings.current
     val context = androidx.compose.ui.platform.LocalContext.current
 
     LazyColumn(
@@ -1001,12 +1052,12 @@ private fun HistoryScreen(
             ) {
                 Column {
                     Text(
-                        "Lịch sử truyền file",
+                        tr.get(R.string.history_title),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "${uploadHistory.size} lần gần nhất",
+                        tr.get(R.string.history_recent, uploadHistory.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1015,7 +1066,7 @@ private fun HistoryScreen(
                     TextButton(onClick = onClearHistory) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(4.dp))
-                        Text("Xóa")
+                        Text(tr.get(R.string.delete))
                     }
                 }
             }
@@ -1037,9 +1088,9 @@ private fun HistoryScreen(
                             modifier = Modifier.size(36.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text("Chưa có lịch sử truyền file", fontWeight = FontWeight.Medium)
+                        Text(tr.get(R.string.history_empty), fontWeight = FontWeight.Medium)
                         Text(
-                            "Các lần gửi thành công hoặc thất bại sẽ xuất hiện ở đây.",
+                            tr.get(R.string.history_empty_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1053,7 +1104,7 @@ private fun HistoryScreen(
                     onCopyHash = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("Hash ID", item.sha256))
-                        Toast.makeText(context, "Đã sao chép Hash ID", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, tr.get(R.string.hash_copied), Toast.LENGTH_SHORT).show()
                     }
                 )
             }
@@ -1066,6 +1117,7 @@ private fun HistoryItemCard(
     item: UploadHistoryItem,
     onCopyHash: () -> Unit
 ) {
+    val tr = LocalAppStrings.current
     val statusColor = if (item.isSuccess) {
         MaterialTheme.colorScheme.primary
     } else {
@@ -1095,7 +1147,7 @@ private fun HistoryItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "${formatFileSize(item.fileSize)} · ${formatTimestamp(item.timestamp)}",
+                        "${formatFileSize(item.fileSize)} · ${formatTimestamp(item.timestamp, tr.language)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1103,7 +1155,16 @@ private fun HistoryItemCard(
             }
 
             Text(
-                item.statusMsg,
+                when {
+                    item.statusMsg.startsWith("result:") -> {
+                        val code = item.statusMsg.removePrefix("result:").toIntOrNull() ?: -99
+                        if (code == 0) tr.get(R.string.service_success)
+                        else if (code in listOf(-1, -2, -3, -4, -5, -6, -7, -97, -98, -99)) tr.get(serviceErrorStringId(code))
+                        else tr.get(R.string.err_unknown, code)
+                    }
+                    item.statusMsg == "Gửi file thành công" || item.statusMsg == "File uploaded successfully" -> tr.get(R.string.service_success)
+                    else -> item.statusMsg
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = statusColor
             )
@@ -1133,7 +1194,7 @@ private fun HistoryItemCard(
                             )
                         }
                         IconButton(onClick = onCopyHash) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Sao chép Hash ID")
+                            Icon(Icons.Default.ContentCopy, contentDescription = tr.get(R.string.copy_hash))
                         }
                     }
                 }

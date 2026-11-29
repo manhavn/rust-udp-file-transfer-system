@@ -35,7 +35,6 @@ class UploadForegroundService : Service() {
     companion object {
         private const val TAG = "UploadForegroundService"
         private const val CHANNEL_ID = "udp_file_uploads"
-        private const val CHANNEL_NAME = "Đang gửi file"
         private const val NOTIFICATION_ID = 2107
 
         private const val ACTION_START = "com.filetransfersystem.action.START_UPLOAD"
@@ -116,7 +115,7 @@ class UploadForegroundService : Service() {
             bytesTransferred = 0L,
             totalBytes = file.takeIf { it.exists() }?.length() ?: 0L,
             bytesPerSecond = 0L,
-            statusText = "Đang chuẩn bị gửi file…",
+            statusText = localized(R.string.service_preparing),
             resultCode = null,
             updatedAt = System.currentTimeMillis()
         )
@@ -166,7 +165,7 @@ class UploadForegroundService : Service() {
         var lastNotificationAt = 0L
         val sendingState = UploadServiceState.state.value.copy(
             running = true,
-            statusText = "Đang gửi ${file.name}…",
+            statusText = localized(R.string.service_sending, file.name),
             fileHash = fileHash,
             totalBytes = file.length(),
             updatedAt = System.currentTimeMillis()
@@ -193,7 +192,7 @@ class UploadForegroundService : Service() {
                         bytesTransferred = progress.bytesTransferred,
                         totalBytes = progress.totalBytes,
                         bytesPerSecond = progress.bytesPerSecond,
-                        statusText = "Đang gửi ${file.name}…",
+                        statusText = localized(R.string.service_sending, file.name),
                         resultCode = null,
                         fileHash = fileHash,
                         updatedAt = now
@@ -233,7 +232,7 @@ class UploadForegroundService : Service() {
             bytesTransferred = if (success) maxOf(current.totalBytes, file.length()) else current.bytesTransferred,
             totalBytes = maxOf(current.totalBytes, file.length()),
             bytesPerSecond = 0L,
-            statusText = if (success) "Gửi file thành công" else serviceErrorMessage(resultCode),
+            statusText = if (success) localized(R.string.service_success) else serviceErrorMessage(resultCode),
             resultCode = resultCode,
             fileHash = fileHash,
             updatedAt = System.currentTimeMillis()
@@ -277,7 +276,7 @@ class UploadForegroundService : Service() {
             timestamp = System.currentTimeMillis(),
             sha256 = state.fileHash,
             isSuccess = state.resultCode == 0,
-            statusMsg = state.statusText
+            statusMsg = "result:${state.resultCode ?: -99}"
         )
         val history = listOf(item) + loadUploadHistory(this)
         saveUploadHistory(this, history)
@@ -331,11 +330,12 @@ class UploadForegroundService : Service() {
     private fun buildNotification(state: BackgroundUploadState): Notification {
         val progress = state.progress
         val hasTotal = progress.totalBytes > 0L
-        val title = if (state.fileName.isBlank()) "Đang gửi file" else "Đang gửi ${state.fileName}"
+        val strings = AppStrings.fromPreferences(this)
+        val title = if (state.fileName.isBlank()) strings.get(R.string.service_uploading) else strings.get(R.string.service_sending, state.fileName)
         val detail = if (hasTotal) {
-            "${progress.percent}% · ${formatTransferRate(progress.bytesPerSecond)} · ${formatEta(progress.etaSeconds)}"
+            "${progress.percent}% · ${formatTransferRate(progress.bytesPerSecond, strings)} · ${formatEta(progress.etaSeconds, strings)}"
         } else {
-            "Đang kết nối tới ${state.serverIp}"
+            localized(R.string.service_connecting, state.serverIp)
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -358,7 +358,7 @@ class UploadForegroundService : Service() {
     private fun buildCompletedNotification(state: BackgroundUploadState): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_upload)
-            .setContentTitle("Gửi file thành công")
+            .setContentTitle(localized(R.string.service_success))
             .setContentText(state.fileName)
             .setAutoCancel(true)
             .setOngoing(false)
@@ -370,7 +370,7 @@ class UploadForegroundService : Service() {
     private fun buildFailedNotification(state: BackgroundUploadState): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_upload)
-            .setContentTitle("Gửi file thất bại")
+            .setContentTitle(localized(R.string.service_failed))
             .setContentText(state.statusText)
             .setAutoCancel(true)
             .setOngoing(false)
@@ -396,27 +396,21 @@ class UploadForegroundService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(
             CHANNEL_ID,
-            CHANNEL_NAME,
+            localized(R.string.service_channel),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Hiển thị tiến độ gửi file khi ứng dụng chạy nền"
+            description = localized(R.string.service_channel_desc)
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
     }
 
-    private fun serviceErrorMessage(code: Int): String = when (code) {
-        -1 -> "Cấu hình truyền không hợp lệ"
-        -2 -> "Không tìm thấy hoặc không đọc được file"
-        -3 -> "Không thể tính mã băm của file"
-        -4 -> "Không thể đăng ký phiên upload với server"
-        -5 -> "Không phân giải được địa chỉ server"
-        -6 -> "Không thể mở socket UDP cục bộ"
-        -7 -> "Kết nối UDP hết thời gian chờ"
-        -97 -> "Lỗi ngoài dự kiến khi gọi thư viện Rust"
-        -98 -> "Không tải được thư viện native client_lib"
-        -99 -> "Thư viện native/JNA gặp lỗi"
-        else -> "Lỗi không xác định (mã $code)"
+    private fun localized(id: Int, vararg args: Any): String = AppStrings.fromPreferences(this).get(id, *args)
+
+    private fun serviceErrorMessage(code: Int): String = if (code in listOf(-1, -2, -3, -4, -5, -6, -7, -97, -98, -99)) {
+        localized(serviceErrorStringId(code))
+    } else {
+        localized(R.string.err_unknown, code)
     }
 
     override fun onDestroy() {
