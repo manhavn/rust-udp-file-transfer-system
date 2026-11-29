@@ -56,3 +56,23 @@ For apps targeting Android 15 (API 35) or newer, `dataSync` foreground services 
 6. Swipe the app task away from Recents and verify the transfer continues in the notification.
 7. Turn the screen off for a while, then verify progress continues/reconnects.
 8. After completion, verify the notification changes to success and the item appears in History.
+
+## Uploads without notification permission (Android 13+)
+
+Notification permission is **optional**. The app starts `UploadForegroundService` directly
+when the user begins an upload and never waits for or requests `POST_NOTIFICATIONS` as a
+prerequisite. Android requires the service to supply a notification via
+`ServiceCompat.startForeground()` even when permission is denied. In this case Android 13+
+does not display the notification in the notification drawer, but the running foreground
+service is still listed in the system Task Manager / Active apps area.
+
+The app skips optional progress/completion notifications when notifications are disabled
+and handles `SecurityException` from notification updates, so an OEM's notification policy
+cannot abort an otherwise valid transfer. Status and progress remain available within the
+app via `UploadServiceState`. The manifest retains `POST_NOTIFICATIONS` to allow a user who
+wants progress notifications to enable them in Android's app notification settings.
+
+Test on an Android 13+ device: deny notifications in system Settings, reopen the app,
+start a large transfer, press Home, open another app, and check server-side progress.
+Also test with notifications enabled. User force-stop and OEM battery restrictions can
+still stop work, independent of notification permissions.

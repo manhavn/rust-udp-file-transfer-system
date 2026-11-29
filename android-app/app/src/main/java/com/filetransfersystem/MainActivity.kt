@@ -1,12 +1,9 @@
 package com.filetransfersystem
 
 import android.content.ClipData
-import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Log
@@ -91,7 +88,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
@@ -248,7 +244,8 @@ class MainActivity : ComponentActivity() {
                     onStartBackgroundUpload = { config, onStatusChange, onProgress, onFinished ->
                         lifecycleScope.launch {
                             try {
-                                ensureUploadNotificationPermission()
+                                // Upload must not depend on the optional notification permission.
+                                // Android 13+ can run a foreground service even when POST_NOTIFICATIONS is denied.
                                 onStatusChange("Đang khởi chạy tiến trình gửi nền…")
                                 val transferId = UploadForegroundService.start(applicationContext, config)
 
@@ -275,13 +272,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun ensureUploadNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2107)
-        }
-    }
 }
 
 @Composable

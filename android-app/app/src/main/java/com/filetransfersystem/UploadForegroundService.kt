@@ -1,17 +1,20 @@
 package com.filetransfersystem
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -239,15 +242,30 @@ class UploadForegroundService : Service() {
         UploadServiceState.publish(this, finishedState)
         if (success) {
             cleanupPendingUpload(file)
-
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.notify(NOTIFICATION_ID, buildCompletedNotification(finishedState))
-        } else {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.notify(NOTIFICATION_ID, buildFailedNotification(finishedState))
         }
 
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        // Posting a completion notification is optional. Never let a notification failure
+        // interrupt upload cleanup or prevent the service from stopping.
+        val postCompletionNotification = canPostOptionalNotifications()
+        if (postCompletionNotification) {
+            try {
+                val manager = getSystemService(NotificationManager::class.java)
+                val notification = if (success) {
+                    buildCompletedNotification(finishedState)
+                } else {
+                    buildFailedNotification(finishedState)
+                }
+                manager.notify(NOTIFICATION_ID, notification)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Completion notification was blocked; transfer result was saved", e)
+            }
+        }
+
+        ServiceCompat.stopForeground(
+            this,
+            if (postCompletionNotification) ServiceCompat.STOP_FOREGROUND_DETACH
+            else ServiceCompat.STOP_FOREGROUND_REMOVE
+        )
         stopSelf(startId)
     }
 
@@ -286,9 +304,28 @@ class UploadForegroundService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
 
+    private fun canPostOptionalNotifications(): Boolean {
+        // POST_NOTIFICATIONS only controls notification-drawer visibility on Android 13+;
+        // it is NOT required to start the dataSync foreground service.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return NotificationManagerCompat.from(this).areNotificationsEnabled()
+    }
+
     private fun notifyProgress(state: BackgroundUploadState) {
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, buildNotification(state))
+        // The required notification is already supplied to startForeground().
+        // Progress updates in the notification drawer are optional and may be denied.
+        if (!canPostOptionalNotifications()) return
+        try {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification(state))
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Progress notification blocked; upload continues", e)
+        }
     }
 
     private fun buildNotification(state: BackgroundUploadState): Notification {
