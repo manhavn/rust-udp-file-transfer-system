@@ -20,3 +20,4 @@ Thumbs.db
 rtk*.tar
 /tests/test_files
 android-app/app/src/main/jniLibs
+android-app/local.properties
