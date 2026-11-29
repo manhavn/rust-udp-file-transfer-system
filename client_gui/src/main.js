@@ -37,9 +37,19 @@ let selectedFileSize = 0;
 let directUploadRunning = false;
 let backgroundUploadCount = 0;
 
+// Serialize native tray updates so rapid EN/VI clicks cannot arrive out of order.
+let trayLocaleUpdate = Promise.resolve();
+function syncTrayLanguage() {
+  const language = currentLanguage;
+  trayLocaleUpdate = trayLocaleUpdate
+    .then(() => invoke("set_tray_language", { language }))
+    .catch((error) => console.warn("Could not update tray language:", error));
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   initDOMElements();
   setLanguage(currentLanguage);
+  syncTrayLanguage();
   loadSettings();
   loadHistory();
   setupEventListeners();
@@ -91,6 +101,7 @@ function setupEventListeners() {
         message: statusText.textContent
       };
       setLanguage(button.dataset.language);
+      syncTrayLanguage();
       updateConnectionPreview();
       loadHistory();
       btnTogglePassword.textContent = t(inputPassword.type === "password" ? "show_password" : "hide_password");
@@ -151,7 +162,7 @@ function setupEventListeners() {
 async function chooseFile() {
   try {
     setStatus("busy", t("choosing"), t("opening_picker"));
-    const selectedPath = await invoke("select_file");
+    const selectedPath = await invoke("select_file", { language: currentLanguage });
 
     if (!selectedPath) {
       setStatus("idle", t("ready"), t("cancelled"));

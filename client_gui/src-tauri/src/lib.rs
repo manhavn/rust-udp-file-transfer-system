@@ -1,7 +1,8 @@
 use std::ffi::CString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Write;
 use std::os::raw::c_char;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{
@@ -11,6 +12,83 @@ use tauri::{
 };
 
 struct AppQuitState(AtomicBool);
+
+// Native tray menu items live in Rust, outside the WebView's JavaScript i18n.
+// Keep their handles so the EN/VI selector can update their text at runtime.
+struct TrayMenuItems {
+    show: MenuItem<tauri::Wry>,
+    hide: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+fn tray_labels(language: &str) -> (&'static str, &'static str, &'static str) {
+    match language {
+        "vi" => (
+            "Mở RTK UDP Transfer",
+            "Ẩn xuống khay hệ thống",
+            "Thoát hoàn toàn",
+        ),
+        _ => (
+            "Open RTK UDP Transfer",
+            "Hide to system tray",
+            "Quit application",
+        ),
+    }
+}
+
+// Persist the native tray locale as well as the WebView's localStorage locale,
+// so the tray starts in the previously selected language before the UI loads.
+fn tray_language_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|directory| directory.join("tray-language.txt"))
+}
+
+fn saved_tray_language(app: &tauri::AppHandle) -> &'static str {
+    if tray_language_path(app)
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|value| value.trim() == "vi")
+    {
+        "vi"
+    } else {
+        "en"
+    }
+}
+
+#[tauri::command]
+fn set_tray_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    let language = if language == "vi" { "vi" } else { "en" };
+    let (show, hide, quit) = tray_labels(language);
+    let items = app
+        .try_state::<TrayMenuItems>()
+        .ok_or_else(|| "System tray is not initialized".to_string())?;
+    items
+        .show
+        .set_text(show)
+        .map_err(|error| error.to_string())?;
+    items
+        .hide
+        .set_text(hide)
+        .map_err(|error| error.to_string())?;
+    items
+        .quit
+        .set_text(quit)
+        .map_err(|error| error.to_string())?;
+
+    if let Some(path) = tray_language_path(&app) {
+        if let Some(directory) = path.parent() {
+            if let Err(error) =
+                fs::create_dir_all(directory).and_then(|_| fs::write(&path, language))
+            {
+                // The WebView still persists the choice in localStorage and will
+                // synchronize the tray again when it next launches.
+                eprintln!("Could not save tray language: {error}");
+            }
+        }
+    }
+    Ok(())
+}
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct SavedWindowGeometry(Mutex<Option<(tauri::PhysicalSize<u32>, bool)>>);
@@ -98,11 +176,19 @@ fn hide_main_window(app: &tauri::AppHandle) {
 
 #[cfg(desktop)]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "Mở RTK UDP Transfer", true, None::<&str>)?;
-    let hide_item = MenuItem::with_id(app, "hide", "Ẩn xuống khay hệ thống", true, None::<&str>)?;
+    let (show_text, hide_text, quit_text) = tray_labels(saved_tray_language(app.handle()));
+    let show_item = MenuItem::with_id(app, "show", show_text, true, None::<&str>)?;
+    let hide_item = MenuItem::with_id(app, "hide", hide_text, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Thoát hoàn toàn", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &hide_item, &separator, &quit_item])?;
+
+    // Register the live menu handles before the WebView can invoke a locale update.
+    app.manage(TrayMenuItems {
+        show: show_item.clone(),
+        hide: hide_item.clone(),
+        quit: quit_item.clone(),
+    });
 
     TrayIconBuilder::with_id("main-tray")
         .icon(tauri::include_image!("icons/128x128.png"))
@@ -134,9 +220,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 #[tauri::command]
-fn select_file() -> Option<String> {
+fn select_file(language: String) -> Option<String> {
     rfd::FileDialog::new()
-        .set_title("Chọn File để Upload")
+        .set_title(if language == "vi" {
+            "Chọn file để tải lên"
+        } else {
+            "Select a file to upload"
+        })
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -253,6 +343,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            set_tray_language,
             select_file,
             get_file_size,
             create_demo_file,

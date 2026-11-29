@@ -41,6 +41,8 @@ Click **EN** or **VI** at the top-right of the application. English is the defau
 - `src/i18n.js` holds the English and Vietnamese dictionaries.
 - `src/index.html` uses `data-i18n`, `data-i18n-placeholder`, and `data-i18n-default` attributes for static messages.
 - `src/main.js` uses `t(key, params)` for runtime statuses, validation errors, and history details.
+- The **native system tray menu** (Open / Hide to system tray / Quit) follows the same language, updates without a restart, and remembers it across launches. The native file picker title is also translated.
+- `src-tauri/src/lib.rs` contains native EN/VI tray labels and the `set_tray_language` Tauri command. Native tray preferences are also saved in the app config directory (`tray-language.txt`), while the UI still uses `localStorage`.
 
 The active transfer is not interrupted by changing the language. History is retained; previously recorded free-form error text may remain in its original language.
 
