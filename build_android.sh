@@ -15,7 +15,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 # Đưa mise shims / cargo / các binary user-local vào PATH.
-export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+
+source "$ROOT/scripts/export_outputs.sh"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 info() { echo -e "${BLUE}$*${NC}"; }
@@ -41,7 +43,7 @@ case "${1:-release}" in
 esac
 
 echo -e "${BLUE}=== UDP Transfer System - Build Script cho Android client_lib & APK ===${NC}"
-echo -e "Chế độ biên dịch: ${YELLOW}${MODE^^}${NC}"
+echo -e "Chế độ biên dịch: ${YELLOW}$(rtk_upper "$MODE")${NC}"
 
 # ---------------------------------------------------------------------------
 # 1. Android SDK + command-line tools
@@ -49,6 +51,7 @@ echo -e "Chế độ biên dịch: ${YELLOW}${MODE^^}${NC}"
 find_sdk() {
     local candidate
     for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" \
+                     "${HOME}/Library/Android/sdk" \
                      "${HOME}/Android/Sdk" "${HOME}/Android/android-sdk" \
                      "${HOME}/android-sdk" /opt/android-sdk /usr/lib/android-sdk; do
         if [[ -n "$candidate" && -d "$candidate" ]]; then
@@ -61,7 +64,11 @@ find_sdk() {
 
 install_sdk() {
     local sdk="$1"
-    local url="${CMDLINE_TOOLS_URL:-https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip}"
+    local default_url="https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        default_url="https://dl.google.com/android/repository/commandlinetools-mac-13114758_latest.zip"
+    fi
+    local url="${CMDLINE_TOOLS_URL:-$default_url}"
     local tmp
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
@@ -258,3 +265,14 @@ echo
 ok "✔ Build Android APK thành công!"
 echo -e "APK: ${GREEN}${APK_PATH}${NC}"
 ls -lh "$APK_PATH"
+
+if [[ "${SKIP_OUTPUTS_EXPORT:-0}" != "1" ]]; then
+    VERSION="$(rtk_version "$ROOT")"
+    if [[ "$MODE" == "release" ]]; then
+        OUT_APK_NAME="rust-udp-file-transfer-system-v${VERSION}-android.apk"
+    else
+        OUT_APK_NAME="rust-udp-file-transfer-system-v${VERSION}-android-debug.apk"
+    fi
+    EXPORTED_APK="$(rtk_export_file "$APK_PATH" "$ROOT/outputs" "$OUT_APK_NAME")"
+    echo -e "Đã xuất ra outputs/: ${GREEN}${EXPORTED_APK}${NC}"
+fi

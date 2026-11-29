@@ -41,8 +41,12 @@ if [ "$(uname)" == "Linux" ]; then
     fi
 fi
 
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+source "$ROOT/scripts/export_outputs.sh"
+
 # Di chuyển tới thư mục client_gui
-cd "$(dirname "$0")/client_gui"
+cd "$ROOT/client_gui"
 
 # 2. Kiểm tra Node.js & npm
 echo -e "${BLUE}[2/4] Đang kiểm tra Node.js & npm...${NC}"
@@ -70,9 +74,23 @@ echo -e "${BLUE}[4/4] Bắt đầu quá trình biên dịch và đóng gói Taur
 echo "Quá trình này sẽ biên dịch mã nguồn Rust tối ưu hóa ở chế độ Release."
 echo "----------------------------------------------------------"
 
+cargo clean -p client_gui --release
 npm run tauri build
+
+OUTPUTS_DIR="$ROOT/outputs"
+EXPORTED=()
+while IFS= read -r dest; do
+    [ -n "$dest" ] && EXPORTED+=("$dest")
+done < <(rtk_collect_gui_bundles "$ROOT/target/release/bundle" "$OUTPUTS_DIR")
+rtk_write_sha256sums "$OUTPUTS_DIR" >/dev/null || true
 
 echo "----------------------------------------------------------"
 echo -e "${GREEN}✔ Quá trình đóng gói thành công!${NC}"
 echo -e "Tệp tin cài đặt ứng dụng đã được xuất ra tại:"
 echo -e "${YELLOW}target/release/bundle/${NC}"
+if [ ${#EXPORTED[@]} -gt 0 ]; then
+    echo -e "Đã xuất ra thư mục outputs/:"
+    for f in "${EXPORTED[@]}"; do
+        echo -e "  ${GREEN}$f${NC}"
+    done
+fi

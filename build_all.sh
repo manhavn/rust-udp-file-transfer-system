@@ -9,10 +9,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
-export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+
+source "$ROOT/scripts/export_outputs.sh"
 
 PROJECT_NAME="rust-udp-file-transfer-system"
-VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' common/Cargo.toml | head -1)}"
+VERSION="$(rtk_version "$ROOT")"
 [[ -n "$VERSION" ]] || { echo "error: cannot read version from common/Cargo.toml" >&2; exit 1; }
 BASE="${PROJECT_NAME}-v${VERSION}"
 OUTPUTS_DIR="$ROOT/outputs"
@@ -73,7 +75,7 @@ collect_rust() {
     [[ -f "$archive" ]] || continue
     [[ "$archive" == *.sha256 ]] && continue
     name="$(basename "$archive")"
-    renamed="${name/"$PROJECT_NAME"/"$BASE"}"
+    renamed="${name/$PROJECT_NAME/$BASE}"
     cp -f "$archive" "$STAGE_OUT/$renamed"
   done
   shopt -u nullglob
@@ -82,10 +84,23 @@ collect_rust() {
 build_rust() {
   info "Building server + client_cli archives"
   local dist="$STAGE/rust" rc=0
-  # build-cross stops at the first failing target; copy whatever it produced.
-  DIST_DIR="$dist" ./build-cross.sh || rc=$?
-  collect_rust "$dist"
-  return "$rc"
+  if have cargo-zigbuild && have zig; then
+    # build-cross stops at the first failing target; copy whatever it produced.
+    SKIP_OUTPUTS_EXPORT=1 DIST_DIR="$dist" ./build-cross.sh || rc=$?
+    collect_rust "$dist"
+    return "$rc"
+  fi
+
+  warn "cargo-zigbuild/zig not installed; building native host binaries only"
+  cargo build --release -p server -p client_cli
+  local host_triple native_dir ext=""
+  host_triple="$(rtk_host_triple)"
+  [[ "$host_triple" == *windows* ]] && ext=".exe"
+  native_dir="$STAGE/native-${host_triple}"
+  mkdir -p "$native_dir"
+  cp -f "$ROOT/target/release/server${ext}" "$native_dir/rtk-udp-server${ext}"
+  cp -f "$ROOT/target/release/client_cli${ext}" "$native_dir/rtk-udp-client${ext}"
+  tar -C "$native_dir" -czf "$STAGE_OUT/${BASE}-${host_triple}.tar.gz" .
 }
 
 build_gui() {
@@ -112,27 +127,17 @@ build_gui() {
     npm run tauri build
   ) || rc=$?
 
-  local bundle="target/release/bundle" file name ext stem dest copied=0
-  if [[ -d "$bundle" ]]; then
-    while IFS= read -r -d '' file; do
-      name="$(basename "$file")"
-      ext="${name##*.}"
-      stem="${name%.*}"
-      stem="${stem,,}"
-      stem="${stem// /-}"
-      dest="$STAGE_OUT/${stem}.${ext}"
-      cp -f "$file" "$dest"
-      copied=$((copied + 1))
-    done < <(find "$bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \
-             -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) -print0)
-  fi
+  local bundle="target/release/bundle" dest copied=0
+  while IFS= read -r dest; do
+    [[ -n "$dest" ]] && copied=$((copied + 1))
+  done < <(rtk_collect_gui_bundles "$ROOT/$bundle" "$STAGE_OUT")
   (( copied > 0 )) || warn "GUI build produced no installer bundles"
   return "$rc"
 }
 
 build_android() {
   info "Building signed Android release APK"
-  ./build_android.sh release
+  SKIP_OUTPUTS_EXPORT=1 ./build_android.sh release
   local apk="android-app/app/build/outputs/apk/release/app-release.apk"
   [[ -f "$apk" ]] || { echo "error: APK not found: $apk" >&2; return 1; }
   cp -f "$apk" "$STAGE_OUT/${BASE}-android.apk"
@@ -156,17 +161,7 @@ fi
 shopt -u nullglob
 
 info "Writing SHA256SUMS.txt"
-(
-  cd "$OUTPUTS_DIR"
-  shopt -s nullglob
-  files=()
-  for file in *; do
-    [[ -f "$file" && "$file" != SHA256SUMS.txt ]] && files+=("$file")
-  done
-  (( ${#files[@]} > 0 )) || { echo "error: no artifacts were produced" >&2; exit 1; }
-  sha256sum "${files[@]}" > SHA256SUMS.tmp
-  mv -f SHA256SUMS.tmp SHA256SUMS.txt
-)
+rtk_write_sha256sums "$OUTPUTS_DIR" || { echo "error: no artifacts were produced" >&2; exit 1; }
 
 echo
 info "Upload-ready artifacts in $OUTPUTS_DIR"

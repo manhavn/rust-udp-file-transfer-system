@@ -5,31 +5,55 @@ set -euo pipefail
 # GUI, Android, and client library packages retain their dedicated builders.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
-export PATH="${HOME}/.local/bin:${HOME}/.cargo/bin:${PATH}"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 
+source "$ROOT/scripts/export_outputs.sh"
+
 PROJECT_NAME="rust-udp-file-transfer-system"
+VERSION="$(rtk_version "$ROOT")"
+BASE="${PROJECT_NAME}-v${VERSION}"
 BIN_NAMES=("server" "client_cli")
 BIN_OUT_NAMES=("rtk-udp-server" "rtk-udp-client")
 DEFAULT_TARGETS="x86_64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-gnu,aarch64-unknown-linux-musl,x86_64-apple-darwin,aarch64-apple-darwin,x86_64-pc-windows-gnu"
 TARGETS_CSV="${TARGETS:-$DEFAULT_TARGETS}"
+HOST_OS="$(uname -s)"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 fail() { echo "error: $*" >&2; exit 1; }
-have cargo-zigbuild || fail "cargo-zigbuild is required (cargo install cargo-zigbuild --locked)"
-have zig || fail "Zig is required"
 have rustup || fail "rustup is required"
 
+IFS=',' read -r -a BUILD_TARGETS <<< "$TARGETS_CSV"
+NEEDS_ZIGBUILD=0
+for t in "${BUILD_TARGETS[@]}"; do
+  t="$(echo "$t" | xargs)"
+  [[ -n "$t" ]] || continue
+  if ! [[ "$HOST_OS" == "Darwin" && "$t" == *apple-darwin* ]]; then
+    NEEDS_ZIGBUILD=1
+    break
+  fi
+done
+if (( NEEDS_ZIGBUILD == 1 )); then
+  have cargo-zigbuild || fail "cargo-zigbuild is required (cargo install cargo-zigbuild --locked)"
+  have zig || fail "Zig is required"
+fi
+
 if [[ "$TARGETS_CSV" == *apple-darwin* && -z "${SDKROOT:-}" ]]; then
-  for sdk in "${HOME}/.sdk/MacOSX11.3.sdk" "${HOME}/.local/macos-sdk/MacOSX11.3.sdk" "${HOME}/.local/macos-sdk/MacOSX12.3.sdk" "${HOME}/.local/macos-sdk/MacOSX13.3.sdk" "${HOME}/.local/macos-sdk/MacOSX14.0.sdk"; do
-    if [[ -d "$sdk" ]]; then export SDKROOT="$sdk"; break; fi
-  done
+  if [[ "$HOST_OS" == "Darwin" ]] && have xcrun; then
+    export SDKROOT="$(xcrun --show-sdk-path)"
+  else
+    for sdk in "${HOME}/.sdk/MacOSX11.3.sdk" "${HOME}/.local/macos-sdk/MacOSX11.3.sdk" "${HOME}/.local/macos-sdk/MacOSX12.3.sdk" "${HOME}/.local/macos-sdk/MacOSX13.3.sdk" "${HOME}/.local/macos-sdk/MacOSX14.0.sdk"; do
+      if [[ -d "$sdk" ]]; then export SDKROOT="$sdk"; break; fi
+    done
+  fi
 fi
 if [[ "$TARGETS_CSV" == *apple-darwin* ]]; then
   [[ -d "${SDKROOT:-}" ]] || fail "Apple SDK not found; set SDKROOT=/path/to/MacOSX.sdk"
 fi
 
 cargo fmt --all --check
+DIST_DIR_PROVIDED=0
+[[ -n "${DIST_DIR:-}" ]] && DIST_DIR_PROVIDED=1
 DIST_DIR="${DIST_DIR:-$ROOT/dist}"
 [[ "$DIST_DIR" != "/" && "$DIST_DIR" != "$ROOT" ]] || fail "unsafe dist path: $DIST_DIR"
 rm -rf "$DIST_DIR"
@@ -44,18 +68,21 @@ package_target() {
     archive="$DIST_DIR/packages/${PROJECT_NAME}-${target}.tar.gz"
     tar -C "$target_dist" -czf "$archive" .
   fi
-  (cd "$DIST_DIR/packages" && sha256sum "$(basename "$archive")" > "$(basename "$archive").sha256")
+  (cd "$DIST_DIR/packages" && rtk_sha256 "$(basename "$archive")" > "$(basename "$archive").sha256")
   echo "    $archive"
 }
 
-IFS=',' read -r -a BUILD_TARGETS <<< "$TARGETS_CSV"
 built=()
 for target in "${BUILD_TARGETS[@]}"; do
   target="$(echo "$target" | xargs)"
   [[ -n "$target" ]] || continue
   echo "==> Building $PROJECT_NAME for $target"
   rustup target add "$target" >/dev/null
-  SDKROOT="${SDKROOT:-}" cargo zigbuild --release --target "$target" -p server -p client_cli
+  if [[ "$HOST_OS" == "Darwin" && "$target" == *apple-darwin* ]]; then
+    SDKROOT="${SDKROOT:-}" cargo build --release --target "$target" -p server -p client_cli
+  else
+    SDKROOT="${SDKROOT:-}" cargo zigbuild --release --target "$target" -p server -p client_cli
+  fi
   target_dist="$DIST_DIR/$target"
   mkdir -p "$target_dist"
   ext=""; [[ "$target" == *windows* ]] && ext=".exe"
@@ -88,4 +115,20 @@ fi
 
 echo "Built: ${built[*]}"
 echo "Upload-ready files: $DIST_DIR/packages/"
+
+if [[ "${SKIP_OUTPUTS_EXPORT:-0}" != "1" ]] && (( DIST_DIR_PROVIDED == 0 )); then
+  OUTPUTS_DIR="$ROOT/outputs"
+  mkdir -p "$OUTPUTS_DIR"
+  shopt -s nullglob
+  for archive in "$DIST_DIR/packages/"*; do
+    [[ -f "$archive" ]] || continue
+    [[ "$archive" == *.sha256 ]] && continue
+    name="$(basename "$archive")"
+    renamed="${name/$PROJECT_NAME/$BASE}"
+    cp -f "$archive" "$OUTPUTS_DIR/$renamed"
+  done
+  shopt -u nullglob
+  rtk_write_sha256sums "$OUTPUTS_DIR" >/dev/null || true
+  echo "Exported to: $OUTPUTS_DIR"
+fi
 

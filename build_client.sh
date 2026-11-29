@@ -8,6 +8,11 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+source "$ROOT/scripts/export_outputs.sh"
+
 echo -e "${BLUE}=== UDP Transfer System - Build Script cho Client CLI ===${NC}"
 echo "Vui lòng chọn hệ điều hành và kiến trúc đích để biên dịch:"
 echo "1) Hệ điều hành hiện tại (Native)"
@@ -98,6 +103,14 @@ fi
 if [ $BUILD_STATUS -eq 0 ]; then
     echo -e "\n${GREEN}✔ Biên dịch thành công!${NC}"
     echo -e "File thực thi được lưu tại: ${GREEN}${OUT_DIR}/${BINARY_NAME}${NC}"
+    VERSION="$(rtk_version "$ROOT")"
+    TARGET_LABEL="${TARGET:-$(rtk_host_triple)}"
+    EXT=""
+    if [[ "$TARGET_LABEL" == *windows* ]]; then
+        EXT=".exe"
+    fi
+    EXPORTED_PATH="$(rtk_export_file "$ROOT/$OUT_DIR/$BINARY_NAME" "$ROOT/outputs" "rtk-udp-client-v${VERSION}-${TARGET_LABEL}${EXT}")"
+    echo -e "Đã xuất ra outputs/: ${GREEN}${EXPORTED_PATH}${NC}"
 else
     echo -e "\n${RED}✘ Biên dịch thất bại.${NC}"
     if [[ "$TARGET" == *"windows"* ]]; then
