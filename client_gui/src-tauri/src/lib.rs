@@ -13,6 +13,248 @@ use tauri::{
 
 struct AppQuitState(AtomicBool);
 
+#[cfg(desktop)]
+struct TrayId(String);
+
+struct SingleInstancePath(PathBuf);
+
+#[cfg(desktop)]
+fn tray_id_for_pid(pid: u32) -> String {
+    format!("rtk-udp-transfer-tray-{pid}")
+}
+
+#[cfg(desktop)]
+fn cleanup_tray(app: &tauri::AppHandle) {
+    if let Some(tray_id) = app.try_state::<TrayId>() {
+        if let Some(tray) = app.remove_tray_by_id(tray_id.0.as_str()) {
+            let _ = tray.set_visible(false);
+            drop(tray);
+        }
+    }
+}
+
+mod single_instance {
+    use std::io::{ErrorKind, Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    const ACTIVATE_CMD: &[u8] = b"rtk-udp-transfer:show\n";
+    const ACTIVATE_ACK: &[u8] = b"ok\n";
+    const IO_TIMEOUT: Duration = Duration::from_millis(500);
+
+    pub enum AcquireResult {
+        Primary(Guard),
+        ActivatedExisting,
+        Unavailable,
+    }
+
+    #[cfg(unix)]
+    mod imp {
+        use super::*;
+        use std::fs;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        pub struct Guard {
+            path: PathBuf,
+            listener: UnixListener,
+        }
+
+        pub fn default_endpoint_path() -> PathBuf {
+            if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+                if !runtime_dir.is_empty() {
+                    return PathBuf::from(runtime_dir).join("com.dev.client-gui.sock");
+                }
+            }
+            let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
+            let sanitized_user: String = user
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            std::env::temp_dir().join(format!("com.dev.client-gui-{sanitized_user}.sock"))
+        }
+
+        fn try_activate(path: &Path) -> bool {
+            let Ok(mut stream) = UnixStream::connect(path) else {
+                return false;
+            };
+            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+            if stream.write_all(ACTIVATE_CMD).is_err() || stream.flush().is_err() {
+                return false;
+            }
+            let mut ack = [0u8; ACTIVATE_ACK.len()];
+            stream.read_exact(&mut ack).is_ok() && ack.as_slice() == ACTIVATE_ACK
+        }
+
+        impl Guard {
+            pub fn acquire_at(path: PathBuf) -> AcquireResult {
+                if try_activate(&path) {
+                    return AcquireResult::ActivatedExisting;
+                }
+                if let Some(parent) = path.parent() {
+                    if let Err(err) = fs::create_dir_all(parent) {
+                        eprintln!("Could not create single-instance socket directory: {err}");
+                        return AcquireResult::Unavailable;
+                    }
+                }
+                let _ = fs::remove_file(&path);
+                match UnixListener::bind(&path) {
+                    Ok(listener) => AcquireResult::Primary(Guard { path, listener }),
+                    Err(err) if err.kind() == ErrorKind::AddrInUse => {
+                        if try_activate(&path) {
+                            AcquireResult::ActivatedExisting
+                        } else {
+                            eprintln!("Single-instance socket already in use: {err}");
+                            AcquireResult::Unavailable
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("Could not bind single-instance socket: {err}");
+                        AcquireResult::Unavailable
+                    }
+                }
+            }
+
+            pub fn spawn_listener<F: Fn() + Send + 'static>(self, on_activate: F) -> PathBuf {
+                let path = self.path;
+                let listener = self.listener;
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(mut stream) = stream else {
+                            break;
+                        };
+                        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                        let mut cmd = [0u8; ACTIVATE_CMD.len()];
+                        if stream.read_exact(&mut cmd).is_ok() && cmd.as_slice() == ACTIVATE_CMD {
+                            let _ = stream.write_all(ACTIVATE_ACK);
+                            let _ = stream.flush();
+                            on_activate();
+                        }
+                    }
+                });
+                path
+            }
+        }
+
+        pub fn cleanup(path: &Path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    #[cfg(not(unix))]
+    mod imp {
+        use super::*;
+        use std::fs;
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+
+        pub struct Guard {
+            path: PathBuf,
+            listener: TcpListener,
+        }
+
+        pub fn default_endpoint_path() -> PathBuf {
+            std::env::temp_dir().join("com.dev.client-gui.port")
+        }
+
+        fn try_activate(path: &Path) -> bool {
+            let Ok(port_str) = fs::read_to_string(path) else {
+                return false;
+            };
+            let Ok(port) = port_str.trim().parse::<u16>() else {
+                return false;
+            };
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            let Ok(mut stream) = TcpStream::connect_timeout(&addr, IO_TIMEOUT) else {
+                return false;
+            };
+            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+            if stream.write_all(ACTIVATE_CMD).is_err() || stream.flush().is_err() {
+                return false;
+            }
+            let mut ack = [0u8; ACTIVATE_ACK.len()];
+            stream.read_exact(&mut ack).is_ok() && ack.as_slice() == ACTIVATE_ACK
+        }
+
+        impl Guard {
+            pub fn acquire_at(path: PathBuf) -> AcquireResult {
+                if try_activate(&path) {
+                    return AcquireResult::ActivatedExisting;
+                }
+                if let Some(parent) = path.parent() {
+                    if let Err(err) = fs::create_dir_all(parent) {
+                        eprintln!("Could not create single-instance port directory: {err}");
+                        return AcquireResult::Unavailable;
+                    }
+                }
+                let _ = fs::remove_file(&path);
+                let listener = match TcpListener::bind(([127, 0, 0, 1], 0)) {
+                    Ok(listener) => listener,
+                    Err(err) => {
+                        eprintln!("Could not bind single-instance listener: {err}");
+                        return AcquireResult::Unavailable;
+                    }
+                };
+                let Ok(local_addr) = listener.local_addr() else {
+                    return AcquireResult::Unavailable;
+                };
+                if let Err(err) = fs::write(&path, local_addr.port().to_string()) {
+                    eprintln!("Could not write single-instance port file: {err}");
+                    return AcquireResult::Unavailable;
+                }
+                AcquireResult::Primary(Guard { path, listener })
+            }
+
+            pub fn spawn_listener<F: Fn() + Send + 'static>(self, on_activate: F) -> PathBuf {
+                let path = self.path;
+                let listener = self.listener;
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(mut stream) = stream else {
+                            break;
+                        };
+                        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                        let mut cmd = [0u8; ACTIVATE_CMD.len()];
+                        if stream.read_exact(&mut cmd).is_ok() && cmd.as_slice() == ACTIVATE_CMD {
+                            let _ = stream.write_all(ACTIVATE_ACK);
+                            let _ = stream.flush();
+                            on_activate();
+                        }
+                    }
+                });
+                path
+            }
+        }
+
+        pub fn cleanup(path: &Path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    pub use imp::Guard;
+
+    pub fn acquire() -> AcquireResult {
+        Guard::acquire_at(imp::default_endpoint_path())
+    }
+
+    #[cfg(test)]
+    pub fn acquire_at(path: PathBuf) -> AcquireResult {
+        Guard::acquire_at(path)
+    }
+
+    pub fn cleanup(path: &Path) {
+        imp::cleanup(path);
+    }
+}
+
 // Native tray menu items live in Rust, outside the WebView's JavaScript i18n.
 // Keep their handles so the EN/VI selector can update their text at runtime.
 struct TrayMenuItems {
@@ -190,7 +432,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         quit: quit_item.clone(),
     });
 
-    TrayIconBuilder::with_id("main-tray")
+    let tray_id = tray_id_for_pid(std::process::id());
+    app.manage(TrayId(tray_id.clone()));
+
+    TrayIconBuilder::with_id(tray_id.as_str())
         .icon(tauri::include_image!("icons/128x128.png"))
         .tooltip("RTK UDP Transfer")
         .menu(&menu)
@@ -199,8 +444,18 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => show_main_window(app),
             "hide" => hide_main_window(app),
             "quit" => {
-                app.state::<AppQuitState>().0.store(true, Ordering::SeqCst);
-                app.exit(0);
+                if app.state::<AppQuitState>().0.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let handle_for_cleanup = app_handle.clone();
+                    let _ = app_handle.run_on_main_thread(move || {
+                        cleanup_tray(&handle_for_cleanup);
+                    });
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    app_handle.exit(0);
+                });
             }
             _ => {}
         })
@@ -319,13 +574,31 @@ async fn perform_upload(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut single_instance_guard = match single_instance::acquire() {
+        single_instance::AcquireResult::Primary(guard) => Some(guard),
+        single_instance::AcquireResult::ActivatedExisting => return,
+        single_instance::AcquireResult::Unavailable => None,
+    };
+
     let app = tauri::Builder::default()
         .manage(AppQuitState(AtomicBool::new(false)))
         .manage(SavedWindowGeometry(Mutex::new(None)))
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(desktop)]
             setup_tray(app)?;
+
+            if let Some(guard) = single_instance_guard.take() {
+                let app_handle = app.handle().clone();
+                let endpoint_path = guard.spawn_listener(move || {
+                    let handle = app_handle.clone();
+                    let _ = app_handle.run_on_main_thread(move || {
+                        show_main_window(&handle);
+                    });
+                });
+                app.manage(SingleInstancePath(endpoint_path));
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -353,12 +626,72 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::ExitRequested { api, .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } => {
             let is_quitting = app_handle.state::<AppQuitState>().0.load(Ordering::SeqCst);
             if !is_quitting {
                 api.prevent_exit();
             }
         }
+        RunEvent::Exit => {
+            #[cfg(desktop)]
+            cleanup_tray(app_handle);
+            if let Some(path) = app_handle.try_state::<SingleInstancePath>() {
+                single_instance::cleanup(&path.0);
+            }
+        }
+        _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn tray_id_is_unique_per_pid() {
+        let a = tray_id_for_pid(101);
+        let b = tray_id_for_pid(202);
+        assert_ne!(a, b);
+        assert!(a.starts_with("rtk-udp-transfer-tray-"));
+    }
+
+    #[test]
+    fn single_instance_activates_existing_and_recovers_stale_endpoint() {
+        let dir = std::env::temp_dir().join(format!(
+            "rtk-gui-single-instance-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let endpoint = dir.join("instance.endpoint");
+
+        // Stale endpoint file should be cleaned up and acquired as primary.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&endpoint, "99999").unwrap();
+
+        let guard = match single_instance::acquire_at(endpoint.clone()) {
+            single_instance::AcquireResult::Primary(g) => g,
+            _ => panic!("expected stale endpoint to be replaced and acquired as primary"),
+        };
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let active_path = guard.spawn_listener(move || {
+            let _ = tx.send(());
+        });
+
+        match single_instance::acquire_at(active_path.clone()) {
+            single_instance::AcquireResult::ActivatedExisting => {}
+            _ => panic!("expected second instance to activate existing primary"),
+        }
+
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("expected activation callback to fire");
+
+        single_instance::cleanup(&active_path);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

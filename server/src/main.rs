@@ -1475,7 +1475,7 @@ async fn list_uploads(
     let mut list: Vec<UploadInfo> = lock.uploads.values().cloned().collect();
 
     // Sort by started_at descending
-    list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    list.sort_by_key(|a| std::cmp::Reverse(a.started_at));
 
     // Stats calculated globally before filtering/pagination
     let total_count = list.len();
@@ -1921,6 +1921,7 @@ async fn run_udp_server(state: Arc<RwLock<ServerState>>, port: u16) {
                                 let mut file = OpenOptions::new()
                                     .create(true)
                                     .write(true)
+                                    .truncate(false)
                                     .open(&file_path)?;
                                 file.seek(SeekFrom::Start(seek_begin))?;
                                 // write_all copies data into the OS page cache. Flushing every UDP chunk

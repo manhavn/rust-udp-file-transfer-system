@@ -37,7 +37,7 @@ pub fn encode_number_to_bytes(val: u64) -> Vec<u8> {
             }
             // Take a 1-digit chunk
             if !taken {
-                let num = (chars[0] - b'0') as u8;
+                let num = chars[0] - b'0';
                 bytes.push(num);
                 chars = &chars[1..];
             }

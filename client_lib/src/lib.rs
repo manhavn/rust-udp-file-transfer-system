@@ -668,6 +668,10 @@ pub extern "C" fn rtk_calculate_hash_id(
     out_buf: *mut c_char,
     max_len: usize,
 ) -> i32 {
+    calculate_hash_id_impl(c_file_path, out_buf, max_len)
+}
+
+fn calculate_hash_id_impl(c_file_path: *const c_char, out_buf: *mut c_char, max_len: usize) -> i32 {
     if c_file_path.is_null() || out_buf.is_null() || max_len == 0 {
         return -1;
     }
@@ -733,14 +737,14 @@ mod tests {
             .port()
     }
 
-    fn run_mock_udp_server(
-        max_accepted_datagram: Option<usize>,
-    ) -> (
+    type MockUdpServer = (
         u16,
         Arc<AtomicBool>,
         Arc<Mutex<Vec<u8>>>,
         thread::JoinHandle<()>,
-    ) {
+    );
+
+    fn run_mock_udp_server(max_accepted_datagram: Option<usize>) -> MockUdpServer {
         let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
         let _ = sock.set_recv_buffer_size(1024 * 1024);
         let _ = sock.set_send_buffer_size(1024 * 1024);
