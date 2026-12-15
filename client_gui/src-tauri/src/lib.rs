@@ -34,7 +34,7 @@ fn cleanup_tray(app: &tauri::AppHandle) {
 }
 
 mod single_instance {
-    use std::io::{ErrorKind, Read, Write};
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -52,6 +52,7 @@ mod single_instance {
     mod imp {
         use super::*;
         use std::fs;
+        use std::io::ErrorKind;
         use std::os::unix::net::{UnixListener, UnixStream};
 
         pub struct Guard {
@@ -195,7 +196,7 @@ mod single_instance {
                     }
                 }
                 let _ = fs::remove_file(&path);
-                let listener = match TcpListener::bind(([127, 0, 0, 1], 0)) {
+                let listener = match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))) {
                     Ok(listener) => listener,
                     Err(err) => {
                         eprintln!("Could not bind single-instance listener: {err}");
