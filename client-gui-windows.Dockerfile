@@ -22,4 +22,7 @@ RUN rustup target add x86_64-pc-windows-msvc \
     && cargo install --locked tauri-cli --version "^2" \
     && mkdir -p /cache/xwin /cache/xdg
 
+RUN rustup target add aarch64-pc-windows-msvc \
+    && ln -sf clang /usr/bin/clang-cl
+
 WORKDIR /work

@@ -32,7 +32,7 @@ usage() {
 Usage: $0 [--keep] [all|rust|gui|android]...
   all      build every component (default)
   rust     server + client_cli cross-platform archives
-  gui      desktop GUI bundles for the current platform
+  gui      desktop GUI bundles (native + Linux arm64 + Windows amd64/arm64 on Linux)
   android  signed Android release APK
 
 Options:
@@ -40,8 +40,9 @@ Options:
   --keep   keep files already present in outputs/
 
 Environment:
-  VERSION  override the version read from common/Cargo.toml
-  TARGETS  comma-separated Rust targets for the rust component
+  VERSION         override the version read from common/Cargo.toml
+  TARGETS         comma-separated Rust targets for the rust component
+  SKIP_CROSS_GUI  set =1 to skip Podman/Docker cross-compiled GUI builds
 Artifacts: $OUTPUTS_DIR
 EOF
 }
@@ -104,34 +105,68 @@ build_rust() {
 }
 
 build_gui() {
+  local rc=0
+  local run_native=1
+
   if ! have node || ! have npm; then
-    warn "GUI skipped: node/npm not installed"
-    return 0
-  fi
-  if [[ "$(uname -s)" == "Linux" ]]; then
+    warn "Native GUI skipped: node/npm not installed"
+    run_native=0
+  elif [[ "$(uname -s)" == "Linux" ]]; then
     if ! have pkg-config || ! pkg-config --exists webkit2gtk-4.1 gtk+-3.0; then
-      warn "GUI skipped: WebKitGTK/GTK development packages not installed"
-      return 0
+      warn "Native GUI skipped: WebKitGTK/GTK development packages not installed"
+      run_native=0
     fi
   fi
 
-  info "Building desktop GUI for this platform"
-  rm -rf "$ROOT/target/release/bundle"
-  local rc=0
-  (
-    cd client_gui
-    [[ -d node_modules ]] || npm install
-    # Tauri patches the binary in place, and cargo hardlinks it from deps/, so
-    # rebuild client_gui to hand Tauri an unstamped binary on every run.
-    cargo clean -p client_gui --release
-    npm run tauri build
-  ) || rc=$?
+  if (( run_native == 1 )); then
+    info "Building desktop GUI for this platform"
+    rm -rf "$ROOT/target/release/bundle"
+    local native_rc=0
+    (
+      cd client_gui
+      [[ -d node_modules ]] || npm install
+      # Tauri patches the binary in place, and cargo hardlinks it from deps/, so
+      # rebuild client_gui to hand Tauri an unstamped binary on every run.
+      cargo clean -p client_gui --release
+      npm run tauri build
+    ) || native_rc=$?
+    if (( native_rc != 0 )); then
+      warn "Native GUI build failed"
+      rc=1
+    fi
 
-  local bundle="target/release/bundle" dest copied=0
-  while IFS= read -r dest; do
-    [[ -n "$dest" ]] && copied=$((copied + 1))
-  done < <(rtk_collect_gui_bundles "$ROOT/$bundle" "$STAGE_OUT")
-  (( copied > 0 )) || warn "GUI build produced no installer bundles"
+    local bundle="target/release/bundle" dest copied=0
+    while IFS= read -r dest; do
+      [[ -n "$dest" ]] && copied=$((copied + 1))
+    done < <(rtk_collect_gui_bundles "$ROOT/$bundle" "$STAGE_OUT")
+    (( copied > 0 )) || warn "Native GUI build produced no installer bundles"
+  fi
+
+  if [[ "$(uname -s)" == "Linux" && "${SKIP_CROSS_GUI:-0}" != "1" ]]; then
+    if have podman || have docker; then
+      if [[ "$(uname -m)" == "x86_64" && -x "$ROOT/build_client_gui_linux_arm64.sh" ]]; then
+        info "Building Linux arm64 GUI via container"
+        OUTPUTS_DIR="$STAGE_OUT" SKIP_SHA256=1 "$ROOT/build_client_gui_linux_arm64.sh" || {
+          warn "Linux arm64 GUI build failed"
+          rc=1
+        }
+      fi
+
+      if [[ -x "$ROOT/build_client_gui_windows.sh" ]]; then
+        local win_target
+        for win_target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+          info "Building Windows GUI ($win_target) via container"
+          OUTPUTS_DIR="$STAGE_OUT" SKIP_SHA256=1 "$ROOT/build_client_gui_windows.sh" --target "$win_target" || {
+            warn "Windows GUI ($win_target) build failed"
+            rc=1
+          }
+        done
+      fi
+    else
+      warn "Cross-GUI skipped: podman/docker not installed"
+    fi
+  fi
+
   return "$rc"
 }
 
