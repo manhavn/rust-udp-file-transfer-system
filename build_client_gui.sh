@@ -10,10 +10,78 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
+source "$ROOT/scripts/export_outputs.sh"
+
+HOST_OS="$(uname -s)"
+OUTPUTS_DIR="${OUTPUTS_DIR:-$ROOT/outputs}"
+SKIP_SHA256="${SKIP_SHA256:-0}"
+TARGET_SPEC="${GUI_TARGETS:-}"
+TARGET_OVERRIDE=""
+
+usage() {
+    cat <<EOF
+Cách dùng: $0 [tùy chọn]
+
+Tùy chọn:
+  --target <triple|all>   Target Rust/Tauri hoặc danh sách cách nhau bởi dấu phẩy
+                          (trên macOS mặc định: aarch64-apple-darwin,x86_64-apple-darwin,universal-apple-darwin)
+  -h, --help              Hiển thị hướng dẫn này
+
+Biến môi trường:
+  GUI_TARGETS   Danh sách target mặc định nếu không truyền --target
+  OUTPUTS_DIR   Thư mục xuất thành phẩm (mặc định: ${ROOT}/outputs)
+  SKIP_SHA256   Đặt =1 để bỏ qua cập nhật SHA256SUMS.txt
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --target)
+            if [ $# -lt 2 ]; then
+                echo -e "${RED}Lỗi: --target cần một giá trị.${NC}" >&2
+                exit 2
+            fi
+            TARGET_OVERRIDE="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo -e "${RED}Lỗi: Tham số không hợp lệ: $1${NC}" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [ -n "$TARGET_OVERRIDE" ]; then
+    TARGET_SPEC="$TARGET_OVERRIDE"
+fi
+
+if [ -z "$TARGET_SPEC" ] && [ "$HOST_OS" = "Darwin" ]; then
+    TARGET_SPEC="aarch64-apple-darwin,x86_64-apple-darwin,universal-apple-darwin"
+elif [ "$TARGET_SPEC" = "all" ] && [ "$HOST_OS" = "Darwin" ]; then
+    TARGET_SPEC="aarch64-apple-darwin,x86_64-apple-darwin,universal-apple-darwin"
+fi
+
+BUILD_TARGETS=()
+if [ -n "$TARGET_SPEC" ]; then
+    IFS=',' read -r -a RAW_TARGETS <<< "$TARGET_SPEC"
+    for t in "${RAW_TARGETS[@]}"; do
+        t="${t#"${t%%[![:space:]]*}"}"
+        t="${t%"${t##*[![:space:]]}"}"
+        [ -n "$t" ] && BUILD_TARGETS+=("$t")
+    done
+fi
+
 echo -e "${BLUE}=== UDP Transfer System - Build Script cho Desktop GUI ===${NC}"
 
 # 1. Chỉ kiểm tra và cài đặt dependencies trên Linux
-if [ "$(uname)" == "Linux" ]; then
+if [ "$HOST_OS" == "Linux" ]; then
     echo -e "${BLUE}[1/4] Đang kiểm tra các thư viện đồ họa hệ thống (GTK, WebKit, SSL)...${NC}"
     MISSING_DEPS=()
     
@@ -40,10 +108,6 @@ if [ "$(uname)" == "Linux" ]; then
         echo -e "${GREEN}   -> Các thư viện hệ thống đã đầy đủ.${NC}"
     fi
 fi
-
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:${PATH}"
-source "$ROOT/scripts/export_outputs.sh"
 
 # Di chuyển tới thư mục client_gui
 cd "$ROOT/client_gui"
@@ -74,20 +138,50 @@ echo -e "${BLUE}[4/4] Bắt đầu quá trình biên dịch và đóng gói Taur
 echo "Quá trình này sẽ biên dịch mã nguồn Rust tối ưu hóa ở chế độ Release."
 echo "----------------------------------------------------------"
 
-cargo clean -p client_gui --release
-npm run tauri build
-
-OUTPUTS_DIR="$ROOT/outputs"
 EXPORTED=()
-while IFS= read -r dest; do
-    [ -n "$dest" ] && EXPORTED+=("$dest")
-done < <(rtk_collect_gui_bundles "$ROOT/target/release/bundle" "$OUTPUTS_DIR")
-rtk_write_sha256sums "$OUTPUTS_DIR" >/dev/null || true
+if [ ${#BUILD_TARGETS[@]} -gt 0 ]; then
+    for t in "${BUILD_TARGETS[@]}"; do
+        echo -e "${BLUE}   -> Building target: ${t}${NC}"
+        if command -v rustup >/dev/null 2>&1; then
+            if [ "$t" = "universal-apple-darwin" ]; then
+                rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
+            else
+                rustup target add "$t" >/dev/null
+            fi
+        fi
+        rm -rf "$ROOT/target/$t/release/bundle"
+        if [ "$t" = "universal-apple-darwin" ]; then
+            cargo clean -p client_gui --release --target aarch64-apple-darwin
+            cargo clean -p client_gui --release --target x86_64-apple-darwin
+        else
+            cargo clean -p client_gui --release --target "$t"
+        fi
+        npm run tauri build -- --target "$t"
+        while IFS= read -r dest; do
+            [ -n "$dest" ] && EXPORTED+=("$dest")
+        done < <(rtk_collect_gui_bundles "$ROOT/target/$t/release/bundle" "$OUTPUTS_DIR")
+    done
+else
+    rm -rf "$ROOT/target/release/bundle"
+    cargo clean -p client_gui --release
+    npm run tauri build
+    while IFS= read -r dest; do
+        [ -n "$dest" ] && EXPORTED+=("$dest")
+    done < <(rtk_collect_gui_bundles "$ROOT/target/release/bundle" "$OUTPUTS_DIR")
+fi
+
+if [ "$SKIP_SHA256" != "1" ]; then
+    rtk_write_sha256sums "$OUTPUTS_DIR" >/dev/null || true
+fi
 
 echo "----------------------------------------------------------"
 echo -e "${GREEN}✔ Quá trình đóng gói thành công!${NC}"
-echo -e "Tệp tin cài đặt ứng dụng đã được xuất ra tại:"
-echo -e "${YELLOW}target/release/bundle/${NC}"
+if [ ${#BUILD_TARGETS[@]} -gt 0 ]; then
+    echo -e "Tệp tin cài đặt ứng dụng đã được xuất ra tại các thư mục target/.../release/bundle/"
+else
+    echo -e "Tệp tin cài đặt ứng dụng đã được xuất ra tại:"
+    echo -e "${YELLOW}target/release/bundle/${NC}"
+fi
 if [ ${#EXPORTED[@]} -gt 0 ]; then
     echo -e "Đã xuất ra thư mục outputs/:"
     for f in "${EXPORTED[@]}"; do

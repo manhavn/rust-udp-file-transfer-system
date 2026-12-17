@@ -32,7 +32,7 @@ usage() {
 Usage: $0 [--keep] [all|rust|gui|android]...
   all      build every component (default)
   rust     server + client_cli cross-platform archives
-  gui      desktop GUI bundles (native + Linux arm64 + Windows amd64/arm64 on Linux)
+  gui      desktop GUI bundles (macOS arm64/x64/universal on macOS; native + Linux arm64 + Windows amd64/arm64 on Linux)
   android  signed Android release APK
 
 Options:
@@ -40,9 +40,10 @@ Options:
   --keep   keep files already present in outputs/
 
 Environment:
-  VERSION         override the version read from common/Cargo.toml
-  TARGETS         comma-separated Rust targets for the rust component
-  SKIP_CROSS_GUI  set =1 to skip Podman/Docker cross-compiled GUI builds
+  VERSION            override the version read from common/Cargo.toml
+  TARGETS            comma-separated Rust targets for the rust component
+  MACOS_GUI_TARGETS  comma-separated macOS GUI targets (default: aarch64-apple-darwin,x86_64-apple-darwin,universal-apple-darwin)
+  SKIP_CROSS_GUI     set =1 to skip cross-compiled GUI builds (Podman/Docker on Linux, non-host targets on macOS)
 Artifacts: $OUTPUTS_DIR
 EOF
 }
@@ -119,27 +120,51 @@ build_gui() {
   fi
 
   if (( run_native == 1 )); then
-    info "Building desktop GUI for this platform"
-    rm -rf "$ROOT/target/release/bundle"
-    local native_rc=0
-    (
-      cd client_gui
-      [[ -d node_modules ]] || npm install
-      # Tauri patches the binary in place, and cargo hardlinks it from deps/, so
-      # rebuild client_gui to hand Tauri an unstamped binary on every run.
-      cargo clean -p client_gui --release
-      npm run tauri build
-    ) || native_rc=$?
-    if (( native_rc != 0 )); then
-      warn "Native GUI build failed"
-      rc=1
-    fi
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      local mac_targets_csv="${MACOS_GUI_TARGETS:-}"
+      if [[ -z "$mac_targets_csv" ]]; then
+        if [[ "${SKIP_CROSS_GUI:-0}" == "1" ]]; then
+          mac_targets_csv="$(rtk_host_triple)"
+        else
+          mac_targets_csv="aarch64-apple-darwin,x86_64-apple-darwin,universal-apple-darwin"
+        fi
+      fi
 
-    local bundle="target/release/bundle" dest copied=0
-    while IFS= read -r dest; do
-      [[ -n "$dest" ]] && copied=$((copied + 1))
-    done < <(rtk_collect_gui_bundles "$ROOT/$bundle" "$STAGE_OUT")
-    (( copied > 0 )) || warn "Native GUI build produced no installer bundles"
+      local mac_targets=() mac_target
+      IFS=',' read -r -a mac_targets <<< "$mac_targets_csv"
+      for mac_target in "${mac_targets[@]}"; do
+        mac_target="${mac_target#"${mac_target%%[![:space:]]*}"}"
+        mac_target="${mac_target%"${mac_target##*[![:space:]]}"}"
+        [[ -n "$mac_target" ]] || continue
+        info "Building macOS desktop GUI ($mac_target)"
+        OUTPUTS_DIR="$STAGE_OUT" SKIP_SHA256=1 "$ROOT/build_client_gui.sh" --target "$mac_target" || {
+          warn "macOS GUI ($mac_target) build failed"
+          rc=1
+        }
+      done
+    else
+      info "Building desktop GUI for this platform"
+      rm -rf "$ROOT/target/release/bundle"
+      local native_rc=0
+      (
+        cd client_gui
+        [[ -d node_modules ]] || npm install
+        # Tauri patches the binary in place, and cargo hardlinks it from deps/, so
+        # rebuild client_gui to hand Tauri an unstamped binary on every run.
+        cargo clean -p client_gui --release
+        npm run tauri build
+      ) || native_rc=$?
+      if (( native_rc != 0 )); then
+        warn "Native GUI build failed"
+        rc=1
+      fi
+
+      local bundle="target/release/bundle" dest copied=0
+      while IFS= read -r dest; do
+        [[ -n "$dest" ]] && copied=$((copied + 1))
+      done < <(rtk_collect_gui_bundles "$ROOT/$bundle" "$STAGE_OUT")
+      (( copied > 0 )) || warn "Native GUI build produced no installer bundles"
+    fi
   fi
 
   if [[ "$(uname -s)" == "Linux" && "${SKIP_CROSS_GUI:-0}" != "1" ]]; then
